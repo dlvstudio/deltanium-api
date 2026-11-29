@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using DeltaniumApi.Models;
@@ -19,6 +21,9 @@ namespace DeltaniumApi.Services
     {
         public const string TypeName = "LedgerRows";
         public const int RowsPerPart = 200;
+        public const string FeeString = "0.0000000000";
+
+        public static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -51,7 +56,7 @@ namespace DeltaniumApi.Services
         public static string TxId(long anchorSeq, int part) => $"lr-{anchorSeq:D12}-{part:D4}";
 
         public static string SignPayload(string id, long timestamp, long anchorSeq, int part, int parts, string rows) =>
-            $"LEDGERROWS|{id}|{timestamp}|{anchorSeq}|{part}|{parts}|{StorageTermNetworkTx.Hash(rows)}";
+            $"LEDGERROWS|{id}|{timestamp}|{anchorSeq}|{part}|{parts}|{Hash(rows)}";
 
         public static object BuildSubmitBody(string id, string centralPublicKey, long timestamp, long anchorSeq, int part, int parts,
             string rows, string signature, string signPayload) => new
@@ -62,7 +67,7 @@ namespace DeltaniumApi.Services
             to = "",
             data = new Dictionary<string, object> { ["anchorSeq"] = anchorSeq, ["part"] = part, ["parts"] = parts, ["rows"] = rows },
             timestamp,
-            fee = StorageTermNetworkTx.FeeString,
+            fee = FeeString,
             signature,
             signPayload
         };
@@ -103,7 +108,7 @@ namespace DeltaniumApi.Services
                 }
                 var (_, entries) = await _econ.GetAnchorEntriesAsync(a.Seq);
                 var parts = LedgerRowsNetworkTx.Parts(entries);
-                var ts = StorageTermNetworkTx.Unix(a.UpToInclusive);
+                var ts = StorageTermRow.Unix(a.UpToInclusive);
                 var ok = true;
                 for (var p = 0; p < parts.Count && ok; p++)
                 {

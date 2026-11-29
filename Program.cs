@@ -102,7 +102,6 @@ builder.Services.ConfigureHttpClientDefaults(b => b.AddHttpMessageHandler<Deltan
 builder.Services.AddHttpClient("blocker-tx", c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddHttpClient("explorer", c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddScoped<IBlockerTxSubmitter, BlockerTxSubmitter>();
-builder.Services.AddScoped<StorageTermPublisher>();
 builder.Services.AddScoped<LedgerRowsPublisher>();
 builder.Services.AddScoped<IChainExplorerClient, ChainExplorerClient>();
 builder.Services.AddScoped<INodeHealthService, NodeHealthService>();
@@ -125,6 +124,7 @@ if (string.Equals(storageProvider, "MySql", StringComparison.OrdinalIgnoreCase))
     builder.Services.AddScoped<IWalletService, WalletService>();
     builder.Services.AddScoped<EconDocStore>();
     builder.Services.AddScoped<EconomicsService>();
+    builder.Services.AddSingleton<IJobLock>(_ => new MySqlJobLock(connectionString));
 }
 else
 {
@@ -133,6 +133,7 @@ else
         new WalletService(sp.GetRequiredService<IConfiguration>(), db: null));
     builder.Services.AddSingleton(sp => new EconDocStore(sp.GetRequiredService<IConfiguration>(), db: null));
     builder.Services.AddSingleton<EconomicsService>();
+    builder.Services.AddSingleton<IJobLock, LocalJobLock>();
 }
 builder.Services.AddHttpClient("econ", c => c.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();

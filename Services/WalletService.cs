@@ -531,6 +531,51 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             finally { JsonGate.Release(); }
         }
 
+        /// <summary>
+        /// Books a 0 D record row (e.g. a storage term): it moves no D and touches no balance, but is anchored and
+        /// published on chain with the other rows. <paramref name="to"/> names the account it is about. The row id is
+        /// the caller's: an id already in the ledger means it was booked (by this or another process) and nothing is added.
+        /// </summary>
+        public async Task<(bool Ok, string Error)> AppendRecordAsync(string id, string kind, string to, string refId)
+        {
+            var entry = new WalletLedgerEntry
+            {
+                Id = id.Length > 64 ? id[..64] : id,
+                FromPublicKey = null,
+                ToPublicKey = Norm(to),
+                Amount = 0m,
+                Kind = kind.Length > 32 ? kind[..32] : kind,
+                RefId = refId.Length > 64 ? refId[..64] : refId,
+                CreatedAt = DateTime.UtcNow
+            };
+            if (_useMySql)
+            {
+                try
+                {
+                    // INSERT IGNORE: a concurrent booking of the same id is a no-op, not an error.
+                    await _db!.Database.ExecuteSqlRawAsync(
+                        "INSERT IGNORE INTO wallet_ledger (Id, FromPublicKey, ToPublicKey, Amount, Kind, RefId, Memo, CreatedAt) " +
+                        "VALUES ({0}, NULL, {1}, 0, {2}, {3}, NULL, {4})",
+                        entry.Id, entry.ToPublicKey!, entry.Kind, entry.RefId!, entry.CreatedAt);
+                    return (true, "");
+                }
+                catch (Exception ex)
+                {
+                    return (false, ex.Message);
+                }
+            }
+            await JsonGate.WaitAsync();
+            try
+            {
+                var ledger = ReadJson<List<WalletLedgerEntry>>("wallet_ledger.json");
+                if (ledger.Any(e => e.Id == entry.Id)) return (true, "");
+                ledger.Add(entry);
+                WriteJson("wallet_ledger.json", ledger);
+                return (true, "");
+            }
+            finally { JsonGate.Release(); }
+        }
+
         private static string? Book(
             List<LedgerMove> legs,
             Dictionary<string, WalletAccount> accounts,

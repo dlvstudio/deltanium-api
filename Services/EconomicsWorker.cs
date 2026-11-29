@@ -38,10 +38,20 @@ namespace DeltaniumApi.Services
 
             try { await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken); } catch (OperationCanceledException) { return; }
 
+            var jobLock = _services.GetRequiredService<IJobLock>();
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
+                    // Two processes run during an IIS overlapped recycle: only the one holding the lock runs the tick,
+                    // so a month is settled and a renewal charged once.
+                    await using var held = await jobLock.TryAcquireAsync(JobLocks.Economics, stoppingToken);
+                    if (held == null)
+                    {
+                        _log.LogInformation("Economics tick skipped: another process is running it");
+                        try { await Task.Delay(interval, stoppingToken); } catch (OperationCanceledException) { break; }
+                        continue;
+                    }
                     using var scope = _services.CreateScope();
                     var econ = scope.ServiceProvider.GetRequiredService<EconomicsService>();
                     // One-off (Economics:ReconcileStoreLossBeforeUtc): settle escrows whose blocks the old deploy deleted
@@ -60,9 +70,8 @@ namespace DeltaniumApi.Services
                     var bonds = await econ.ProcessBondWithdrawalsAsync();
                     var repaired = await econ.RepairReplicasAsync();
                     if (repaired > 0) _log.LogInformation("Economics: {Count} replicas re-created", repaired);
-                    // Storage terms go on chain so Stores know from the chain alone what they may delete.
-                    if (!string.Equals(_config["Economics:StorageTerms:Publish"], "false", StringComparison.OrdinalIgnoreCase))
-                        await scope.ServiceProvider.GetRequiredService<StorageTermPublisher>().PublishPendingAsync();
+                    // Storage terms are ledger rows (term:*), so Stores learn from LedgerRows alone what they may delete.
+                    await econ.RecordTermRowsAsync();
                     // Plan phase 1: every ledger window on chain, so Blockers replay balances themselves.
                     if (!string.Equals(_config["Economics:LedgerRows:Publish"], "false", StringComparison.OrdinalIgnoreCase))
                         await scope.ServiceProvider.GetRequiredService<LedgerRowsPublisher>().PublishPendingAsync();

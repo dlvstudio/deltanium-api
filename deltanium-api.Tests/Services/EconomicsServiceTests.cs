@@ -439,57 +439,77 @@ namespace deltanium_api.Tests.Services
             (await _econ.GetEscrowAsync("like2"))!.RenewalStopped.Should().BeFalse(); // held by another Store
         }
 
+        private async Task<List<(string FileId, string Status, long DeleteAfter)>> TermRows() =>
+            (await _wallet.GetLedgerAsync(EconAccounts.Escrow("a"), 200)).OrderBy(l => l.CreatedAt) // oldest first
+                .Select(l => StorageTermRow.Parse(l.Kind, l.RefId)).Where(t => t != null).Select(t => t!.Value)
+                .ToList();
+
         [Fact]
-        public async Task Storage_terms_are_queued_for_the_chain_on_register_renewal_and_end()
+        public async Task Storage_terms_are_booked_as_zero_ledger_rows_on_register_renewal_and_end()
         {
             await MonthlyPricing();
             await Fund(Alice, 0.9m);
             var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_086_124, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks());
             a.Ok.Should().BeTrue();
             var start = a.Escrow!.StartAt;
-            long U(DateTime t) => StorageTermNetworkTx.Unix(t);
+            long U(DateTime t) => StorageTermRow.Unix(t);
 
-            var first = await _econ.PendingTermsAsync();
-            first.Should().ContainSingle();
-            first[0].Should().Be(first[0] with { FileId = "a", Status = "active", PaidUntil = U(start.AddMonths(1)),
-                DeleteAfter = U(start.AddMonths(1).AddDays(30 + 7)) });
-            first[0].Blocks.Should().Equal("b0");                 // block ids go on chain once
-            await _econ.MarkTermsPublishedAsync(first);
-            (await _econ.PendingTermsAsync()).Should().BeEmpty();
+            // Booked with the payment, in the same ledger: a Store reads it from LedgerRows.
+            (await TermRows()).Should().Equal(("a", "active", U(start.AddMonths(1).AddDays(30 + 7))));
+            var row = (await _wallet.GetLedgerAsync(EconAccounts.Escrow("a"), 200)).Single(l => l.Kind == "term:active");
+            row.Amount.Should().Be(0m);
+            row.FromPublicKey.Should().BeNull();
+            (await _econ.RecordTermRowsAsync()).Should().Be(1); // first sweep: backfill books every escrow once
+            (await _econ.RecordTermRowsAsync()).Should().Be(0); // then only changes
 
             await _econ.SettleDueAsync(start.AddMonths(1).AddMinutes(1)); // 0.1229 D left: renewal fails
-            var grace = await _econ.PendingTermsAsync();
-            grace.Single().Status.Should().Be("grace");
-            grace.Single().Blocks.Should().BeNull();
-            grace.Single().PaidUntil.Should().Be(U(start.AddMonths(1)));
-            await _econ.MarkTermsPublishedAsync(grace);
+            (await TermRows()).Last().Status.Should().Be("grace");
 
             var expiredAt = start.AddMonths(1).AddDays(31);
             await _econ.SettleDueAsync(expiredAt);
-            var ended = (await _econ.PendingTermsAsync()).Single();
-            ended.Status.Should().Be("ended");
-            ended.DeleteAfter.Should().Be(U(expiredAt.AddDays(7)));
+            (await TermRows()).Last().Should().Be(("a", "ended", U(expiredAt.AddDays(7))));
 
-            // Signed payload binds the entries: changing any byte changes the hash.
-            var terms = StorageTermNetworkTx.Serialize(new[] { ended });
-            StorageTermNetworkTx.Parse(terms).Single().Should().Be(ended);
-            StorageTermNetworkTx.SignPayload("st-1", 100, terms).Should().Be($"STORAGETERM|st-1|100|{StorageTermNetworkTx.Hash(terms)}");
+            // Zero rows move nothing: the anchored balances still match the live wallet.
+            (await _econ.CreateAnchorAsync(Blocker)).LiveMismatchAccounts.Should().Be(0);
         }
 
         [Fact]
-        public async Task Deleted_items_are_published_as_stopped_and_existing_escrows_are_backfilled_once()
+        public async Task Two_processes_backfilling_at_once_book_each_term_once()
+        {
+            await MonthlyPricing();
+            await Fund(Alice, 10m);
+            (await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks())).Ok.Should().BeTrue();
+            // An IIS recycle overlaps the old and new process: both run the first worker tick.
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Economics:DataDir"] = _dir, ["Economics:EnforceFees"] = "true", ["Economics:HardCap"] = "10000000000000",
+                ["Economics:Storage:MinContractFee"] = "0.1", ["Economics:Storage:PricePerGbMonth"] = "200",
+                ["Economics:Storage:ConvertPrepaidBefore"] = "2100-01-01",
+            }).Build();
+            var other = new EconomicsService(_wallet, new EconDocStore(config), _storage.Object, config);
+            await Task.WhenAll(_econ.RecordTermRowsAsync(), other.RecordTermRowsAsync());
+            await Task.WhenAll(_econ.RecordTermRowsAsync(), other.RecordTermRowsAsync());
+            (await TermRows()).Should().HaveCount(2); // booked at registration, then once by the backfill
+        }
+
+        [Fact]
+        public async Task Deleted_items_get_a_stopped_term_row()
         {
             await MonthlyPricing();
             await Fund(Alice, 10m);
             var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks());
-            await _econ.MarkTermsPublishedAsync(await _econ.PendingTermsAsync());
             await _econ.StopRenewalAsync(Alice, new[] { "a" });
-            var stopped = (await _econ.PendingTermsAsync()).Single();
-            stopped.Status.Should().Be("stopped");
-            stopped.DeleteAfter.Should().Be(StorageTermNetworkTx.Unix(a.Escrow!.StartAt.AddMonths(1).AddDays(7)));
+            (await TermRows()).Last().Should().Be(("a", "stopped", StorageTermRow.Unix(a.Escrow!.StartAt.AddMonths(1).AddDays(7))));
+        }
 
-            (await _econ.QueueAllTermsOnceAsync()).Should().Be(1);
-            (await _econ.QueueAllTermsOnceAsync()).Should().Be(0);
+        [Fact]
+        public void Term_rows_parse_back_and_ignore_other_rows()
+        {
+            var e = new StorageTermRow.Entry("629ef0abd51305072a0ed8ea64d770c5", "active", 1798365437, 1801562237);
+            StorageTermRow.Parse(StorageTermRow.Kind(e), StorageTermRow.RefId(e)).Should().Be((e.FileId, "active", 1801562237L));
+            StorageTermRow.Kind(e).Length.Should().BeLessOrEqualTo(32);
+            StorageTermRow.RefId(e).Length.Should().BeLessOrEqualTo(64);
+            StorageTermRow.Parse("escrow:fund", e.FileId).Should().BeNull();
         }
 
         [Fact]

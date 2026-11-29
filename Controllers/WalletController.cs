@@ -324,6 +324,9 @@ namespace DeltaniumApi.Controllers
         {
             if (await AdminDeniedAsync() is { } denied) return denied;
             await _wallet.EnsureReadyAsync();
+            // Same lock as the worker: a hand-run job never overlaps a worker tick (no month settled twice).
+            await using var held = await HttpContext.RequestServices.GetRequiredService<IJobLock>().TryAcquireAsync(JobLocks.Economics);
+            if (held == null) return StatusCode(409, "An economics run is in progress; try again in a minute");
             object? challenges = null, egress = null, settled = null, bonds = null;
             if (job is "challenges" or "all") { var (c, p) = await _econ.RunChallengesAsync(); challenges = new { challenged = c, passed = p }; }
             if (job is "egress" or "all") egress = await _econ.PullEgressReportsAsync();

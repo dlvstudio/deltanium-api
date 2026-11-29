@@ -33,10 +33,17 @@ namespace DeltaniumApi.Services
             var interval = TimeSpan.FromMinutes(double.TryParse(_config["Nodes:LivenessIntervalMinutes"], out var m) && m > 0 ? m : 5);
             try { await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken); } catch (OperationCanceledException) { return; }
 
+            var jobLock = _services.GetRequiredService<IJobLock>();
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
+                    await using var held = await jobLock.TryAcquireAsync(JobLocks.NodeLiveness, stoppingToken);
+                    if (held == null)
+                    {
+                        try { await Task.Delay(interval, stoppingToken); } catch (OperationCanceledException) { break; }
+                        continue;
+                    }
                     using var scope = _services.CreateScope();
                     var health = scope.ServiceProvider.GetRequiredService<INodeHealthService>();
                     var storage = scope.ServiceProvider.GetRequiredService<IStorageService>();

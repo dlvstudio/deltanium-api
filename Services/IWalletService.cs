@@ -33,6 +33,12 @@ namespace DeltaniumApi.Services
             IReadOnlyCollection<(string Account, decimal Weight)> serviceRecipients, string? memo);
         Task<(bool Ok, string Error)> ApplyMovesAsync(IReadOnlyCollection<LedgerMove> moves, string? refId, bool allowNegativeFrom = false);
 
+        /// <summary>
+        /// Books a 0 D record row (kind, the account it is about, refId) that moves nothing, under the row id
+        /// <paramref name="id"/>: booking the same id again (a second process doing the same job) books nothing.
+        /// </summary>
+        Task<(bool Ok, string Error)> AppendRecordAsync(string id, string kind, string to, string refId);
+
         /// <summary>Set every live balance to the replay of the whole ledger (rows are the truth); returns what changed.</summary>
         Task<List<(string Account, decimal Was, decimal Now)>> RepairBalancesFromLedgerAsync();
 

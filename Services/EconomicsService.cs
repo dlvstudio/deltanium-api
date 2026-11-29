@@ -208,40 +208,65 @@ namespace DeltaniumApi.Services
             return stopped;
         }
 
-        // ---------------- on-chain storage terms (StorageTerm txs) ----------------
+        // ---------------- on-chain storage terms (term:* ledger rows) ----------------
 
-        private const string CTermQ = "termq";
-
-        public class TermQueueItem
-        {
-            public string Id { get; set; } = "";
-            public DateTime At { get; set; } = DateTime.UtcNow;
-        }
-
-        /// <summary>Saves the escrow and, when what a Store must know changed, queues it for the next StorageTerm tx.</summary>
+        /// <summary>Saves the escrow and, when what a Store must know changed, books its term row right away.</summary>
         private async Task SaveEscrowAsync(StorageEscrow e)
         {
-            var key = TermKey(e);
-            if (e.LastTermKey != key)
-            {
-                e.LastTermKey = key;
-                await _docs.PutAsync(CTermQ, e.Id, new TermQueueItem { Id = e.Id });
-            }
             await _docs.PutAsync(CEscrow, e.Id, e);
+            await RecordTermIfChangedAsync(e);
         }
 
         private string TermKey(StorageEscrow e)
         {
-            var t = TermFor(e, includeBlocks: false);
-            return $"{t.Status}|{t.PaidUntil}|{t.DeleteAfter}|{e.Blocks.Count}";
+            var t = TermFor(e);
+            return $"{t.Status}|{t.DeleteAfter}";
+        }
+
+        /// <summary>Books a term:* row when the escrow's status or delete time changed since the last one.</summary>
+        private async Task<bool> RecordTermIfChangedAsync(StorageEscrow e, bool force = false)
+        {
+            var key = TermKey(e);
+            if (!force && e.LastTermKey == key) return false;
+            var t = TermFor(e);
+            // The row id is derived from the item, the previous term and the new one: two processes booking the same
+            // change (an IIS recycle overlapping a worker run) produce one row, a later real change a new one.
+            var rowId = "term-" + LedgerRowsNetworkTx.Hash($"{e.Id}|{e.LastTermKey}|{key}")[..40];
+            var r = await _wallet.AppendRecordAsync(rowId, StorageTermRow.Kind(t), EconAccounts.Escrow(e.Id), StorageTermRow.RefId(t));
+            if (!r.Ok)
+            {
+                // The hourly sweep (RecordTermRowsAsync) tries again.
+                _log?.LogWarning("Term row for {FileId} not booked: {Err}", e.Id, r.Error);
+                return false;
+            }
+            e.LastTermKey = key;
+            await _docs.PutAsync(CEscrow, e.Id, e);
+            return true;
+        }
+
+        /// <summary>
+        /// Hourly: books the term rows that are missing (a failed write, or a term that changed with time). The first
+        /// run books one for every escrow, so the ledger alone holds every item's term, including those published
+        /// before as StorageTerm txs. Returns how many rows were booked.
+        /// </summary>
+        public async Task<int> RecordTermRowsAsync()
+        {
+            const string marker = "term-rows-backfill-v1";
+            var backfill = await _docs.GetAsync<OpsMarker>(COps, marker) == null;
+            var booked = 0;
+            foreach (var e in (await _docs.ListAsync<StorageEscrow>(CEscrow)).OrderBy(x => x.StartAt))
+                if (await RecordTermIfChangedAsync(e, force: backfill)) booked++;
+            if (backfill)
+                await _docs.PutAsync(COps, marker, new OpsMarker { Id = marker, DoneAt = DateTime.UtcNow, Summary = $"{booked} term rows booked" });
+            return booked;
         }
 
         /// <summary>
         /// What the chain says about an item: paid until when, and from when a Store may delete it.
-        /// Paid (or free) items: paidUntil + grace + StoreDeleteAfterDays, so a missed renewal still gets the full
+        /// Paid items: paidUntil + grace + StoreDeleteAfterDays, so a missed renewal still gets the full
         /// grace. Deleted by the owner: paidUntil + StoreDeleteAfterDays. Ended: EndedAt + StoreDeleteAfterDays.
         /// </summary>
-        public StorageTermNetworkTx.Entry TermFor(StorageEscrow e, bool includeBlocks)
+        public StorageTermRow.Entry TermFor(StorageEscrow e)
         {
             var paidUntil = e.StartAt.AddMonths(Math.Max(e.Months, 0));
             var keep = TimeSpan.FromDays(StoreDeleteAfterDays);
@@ -269,56 +294,7 @@ namespace DeltaniumApi.Services
                 status = "active";
                 deleteAfter = paidUntil.AddDays(GraceDays) + keep;
             }
-            return new StorageTermNetworkTx.Entry(e.Id, status, StorageTermNetworkTx.Unix(paidUntil), StorageTermNetworkTx.Unix(deleteAfter),
-                includeBlocks && e.Blocks.Count > 0 ? e.Blocks.Select(b => b.BlockId).ToList() : null);
-        }
-
-        /// <summary>Queued items for the next StorageTerm tx (oldest first), with their entries.</summary>
-        public async Task<List<StorageTermNetworkTx.Entry>> PendingTermsAsync(int max = StorageTermNetworkTx.MaxEntries)
-        {
-            var queued = (await _docs.ListAsync<TermQueueItem>(CTermQ)).OrderBy(q => q.At).Take(max).ToList();
-            var entries = new List<StorageTermNetworkTx.Entry>();
-            foreach (var q in queued)
-            {
-                var e = await GetEscrowAsync(q.Id);
-                if (e == null) { await _docs.DeleteAsync(CTermQ, q.Id); continue; }
-                // Block ids go on chain once, so a Store knows which blocks belong to the item.
-                entries.Add(TermFor(e, includeBlocks: !e.TermBlocksPublished));
-            }
-            return entries;
-        }
-
-        /// <summary>The tx carrying these entries was accepted by a Blocker: clear them from the queue.</summary>
-        public async Task MarkTermsPublishedAsync(IEnumerable<StorageTermNetworkTx.Entry> entries)
-        {
-            foreach (var t in entries)
-            {
-                var e = await GetEscrowAsync(t.FileId);
-                if (e != null && t.Blocks != null && !e.TermBlocksPublished)
-                {
-                    e.TermBlocksPublished = true;
-                    await _docs.PutAsync(CEscrow, e.Id, e);
-                }
-                // Re-queued meanwhile with a newer term? Its key differs from what was sent: keep it queued.
-                if (e == null || TermFor(e, false) with { Blocks = null } == t with { Blocks = null })
-                    await _docs.DeleteAsync(CTermQ, t.FileId);
-            }
-        }
-
-        /// <summary>Once: queue every escrow, so the chain holds a term for items stored before StorageTerm existed.</summary>
-        public async Task<int> QueueAllTermsOnceAsync()
-        {
-            const string marker = "storage-terms-backfill-v1";
-            if (await _docs.GetAsync<OpsMarker>(COps, marker) != null) return 0;
-            var all = await _docs.ListAsync<StorageEscrow>(CEscrow);
-            foreach (var e in all)
-            {
-                e.LastTermKey = TermKey(e);
-                await _docs.PutAsync(CEscrow, e.Id, e);
-                await _docs.PutAsync(CTermQ, e.Id, new TermQueueItem { Id = e.Id, At = e.StartAt });
-            }
-            await _docs.PutAsync(COps, marker, new OpsMarker { Id = marker, DoneAt = DateTime.UtcNow, Summary = $"{all.Count} escrows queued" });
-            return all.Count;
+            return new StorageTermRow.Entry(e.Id, status, StorageTermRow.Unix(paidUntil), StorageTermRow.Unix(deleteAfter));
         }
 
         /// <summary>Days a Store keeps an Expired or Closed item before deleting it (a last chance to notice).</summary>
