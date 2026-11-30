@@ -22,16 +22,20 @@ namespace DeltaniumApi.Services
         Task<List<WalletLedgerEntry>> GetLedgerAsync(string publicKey, int limit = 50);
         Task<List<WalletLedgerEntry>> GetLedgerRangeAsync(DateTime fromExclusive, DateTime upToInclusive);
 
-        Task<(bool Ok, string Error)> TransferAsync(string fromPublicKey, string toPublicKey, decimal amount, string? memo = null, string? refId = null);
-        Task<(bool Ok, string Error)> DebitFeeAsync(string payerPublicKey, decimal amount, string? memo = null, string? refId = null);
+        Task<(bool Ok, string Error)> TransferAsync(string fromPublicKey, string toPublicKey, decimal amount, string? memo = null, string? refId = null, SignedRequest? auth = null);
+        Task<(bool Ok, string Error)> DebitFeeAsync(string payerPublicKey, decimal amount, string? memo = null, string? refId = null, SignedRequest? auth = null);
         Task<(bool Ok, string Error)> SettleFeeAsync(
             string payer, decimal amount, string feeType,
             IReadOnlyCollection<(string Account, decimal Weight)> serviceRecipients,
-            string? refId, string? memo, bool force = false);
+            string? refId, string? memo, bool force = false, SignedRequest? auth = null);
         List<LedgerMove> BuildFeeMoves(
             string payer, decimal amount, string feeType,
             IReadOnlyCollection<(string Account, decimal Weight)> serviceRecipients, string? memo);
-        Task<(bool Ok, string Error)> ApplyMovesAsync(IReadOnlyCollection<LedgerMove> moves, string? refId, bool allowNegativeFrom = false);
+        /// <summary>
+        /// Books all legs atomically. A leg that takes D out of a user's account (or their bond) needs that user's
+        /// <paramref name="auth"/>: without it nothing is booked. System accounts (treasury, pools, escrows) need none.
+        /// </summary>
+        Task<(bool Ok, string Error)> ApplyMovesAsync(IReadOnlyCollection<LedgerMove> moves, string? refId, bool allowNegativeFrom = false, SignedRequest? auth = null);
 
         /// <summary>
         /// Books a 0 D record row (kind, the account it is about, refId) that moves nothing, under the row id

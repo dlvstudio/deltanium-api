@@ -31,16 +31,23 @@ namespace DeltaniumApi.Services
             WriteIndented = false
         };
 
-        public static Dictionary<string, string?> Row(WalletLedgerEntry e) => new()
+        public static Dictionary<string, object?> Row(WalletLedgerEntry e)
         {
-            ["id"] = e.Id,
-            ["from"] = e.FromPublicKey,
-            ["to"] = e.ToPublicKey,
-            ["amount"] = e.Amount.ToString("F10", CultureInfo.InvariantCulture),
-            ["kind"] = e.Kind,
-            ["refId"] = e.RefId,
-            ["at"] = DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.InvariantCulture),
-        };
+            var row = new Dictionary<string, object?>
+            {
+                ["id"] = e.Id,
+                ["from"] = e.FromPublicKey,
+                ["to"] = e.ToPublicKey,
+                ["amount"] = e.Amount.ToString("F10", CultureInfo.InvariantCulture),
+                ["kind"] = e.Kind,
+                ["refId"] = e.RefId,
+                ["at"] = DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.InvariantCulture),
+            };
+            // The owner's signed request on a row that takes their D, so Blockers can check they agreed (not in the leaf).
+            if (!string.IsNullOrEmpty(e.Auth))
+                row["auth"] = JsonSerializer.Deserialize<Dictionary<string, string>>(e.Auth);
+            return row;
+        }
 
         /// <summary>The window's rows (canonical order, as anchored) in parts of <see cref="RowsPerPart"/>; at least one part.</summary>
         public static List<string> Parts(IReadOnlyList<WalletLedgerEntry> entries)

@@ -74,7 +74,7 @@ namespace deltanium_api.Tests.Services
         }
 
         private async Task Fund(string account, decimal amount) =>
-            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null)).Ok.Should().BeTrue();
+            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null, auth: TestAuth.Signed)).Ok.Should().BeTrue();
 
         // ---------- §2 genesis & §3 top-up ----------
 
@@ -118,7 +118,7 @@ namespace deltanium_api.Tests.Services
         public async Task SettleFee_splits_storage_79_9_to_Stores_10_10_and_0_1_to_Blockers_atomically()
         {
             await Fund(Alice, 1_000m);
-            (await _wallet.SettleFeeAsync(Alice, 1_000m, FeeTypes.Storage, new[] { (StoreA, 1m), (StoreB, 1m) }, "ref", "test")).Ok.Should().BeTrue();
+            (await _wallet.SettleFeeAsync(Alice, 1_000m, FeeTypes.Storage, new[] { (StoreA, 1m), (StoreB, 1m) }, "ref", "test", auth: TestAuth.Signed)).Ok.Should().BeTrue();
             (await _wallet.GetBalanceAsync(StoreA)).Should().Be(399.5m);
             (await _wallet.GetBalanceAsync(StoreB)).Should().Be(399.5m);
             (await _wallet.GetBalanceAsync(EconAccounts.BlockerFeePool)).Should().Be(1m);   // 0.1%
@@ -131,7 +131,7 @@ namespace deltanium_api.Tests.Services
         public async Task SettleFee_with_insufficient_balance_books_nothing()
         {
             await Fund(Alice, 10m);
-            (await _wallet.SettleFeeAsync(Alice, 100m, FeeTypes.Storage, new[] { (StoreA, 1m) }, null, null)).Ok.Should().BeFalse();
+            (await _wallet.SettleFeeAsync(Alice, 100m, FeeTypes.Storage, new[] { (StoreA, 1m) }, null, null, auth: TestAuth.Signed)).Ok.Should().BeFalse();
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(10m);
             (await _wallet.GetBalanceAsync(StoreA)).Should().Be(0m);
         }
@@ -153,12 +153,12 @@ namespace deltanium_api.Tests.Services
         public async Task Escrow_is_paid_by_owner_and_returns_402_when_short()
         {
             var size = 300L * 1024 * 1024;
-            var r = await _econ.OpenStorageEscrowAsync(Alice, "f1", size, new[] { "sa", "sb" }, 12, null, Blocks());
+            var r = await _econ.OpenStorageEscrowAsync(Alice, "f1", size, new[] { "sa", "sb" }, 12, null, Blocks(), auth: TestAuth.Signed);
             r.Ok.Should().BeFalse();
             r.Status.Should().Be(402);
 
             await Fund(Alice, 100_000m);
-            r = await _econ.OpenStorageEscrowAsync(Alice, "f1", size, new[] { "sa", "sb" }, 12, null, Blocks());
+            r = await _econ.OpenStorageEscrowAsync(Alice, "f1", size, new[] { "sa", "sb" }, 12, null, Blocks(), auth: TestAuth.Signed);
             r.Ok.Should().BeTrue();
             r.Escrow!.FreeTier.Should().BeFalse();
             (await _wallet.GetBalanceAsync(EconAccounts.Escrow("f1"))).Should().Be(r.Escrow.TotalFunded);
@@ -170,20 +170,20 @@ namespace deltanium_api.Tests.Services
             await Fund(EconAccounts.NetworkFund, 1_000m);
 
             // Alice has an email (the old free-tier rule) and the fund could pay: she still pays, or is refused.
-            var r = await _econ.OpenStorageEscrowAsync(Alice, "post1", 1024 * 1024, new[] { "sa", "sb" }, 12, null, Blocks());
+            var r = await _econ.OpenStorageEscrowAsync(Alice, "post1", 1024 * 1024, new[] { "sa", "sb" }, 12, null, Blocks(), auth: TestAuth.Signed);
             r.Ok.Should().BeFalse();
             r.Status.Should().Be(402);
-            var like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa", "sb" }, 12, null, null, social: true);
+            var like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa", "sb" }, 12, null, null, social: true, auth: TestAuth.Signed);
             like.Ok.Should().BeFalse();
             like.Status.Should().Be(402);
             (await _wallet.GetBalanceAsync(EconAccounts.NetworkFund)).Should().Be(1_000m);
 
             await Fund(Alice, 100m);
-            r = await _econ.OpenStorageEscrowAsync(Alice, "post1", 1024 * 1024, new[] { "sa", "sb" }, 12, null, Blocks());
+            r = await _econ.OpenStorageEscrowAsync(Alice, "post1", 1024 * 1024, new[] { "sa", "sb" }, 12, null, Blocks(), auth: TestAuth.Signed);
             r.Ok.Should().BeTrue();
             r.Escrow!.FreeTier.Should().BeFalse();
             r.Escrow.PayerAccount.Should().Be(Alice);
-            like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa", "sb" }, 12, null, null, social: true);
+            like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa", "sb" }, 12, null, null, social: true, auth: TestAuth.Signed);
             like.Ok.Should().BeTrue();
             like.Escrow!.Social.Should().BeTrue(); // a label only
             like.Escrow.PayerAccount.Should().Be(Alice);
@@ -201,7 +201,7 @@ namespace deltanium_api.Tests.Services
             var storeIds = new[] { "sa", "sb" }.Take(stores).ToArray();
 
             var charge = await _econ.QuoteChargeAsync(Alice, size, storeIds.Length, replicas, 12, social);
-            var r = await _econ.OpenStorageEscrowAsync(Alice, "item1", size, storeIds, 12, null, Blocks(), social, replicas);
+            var r = await _econ.OpenStorageEscrowAsync(Alice, "item1", size, storeIds, 12, null, Blocks(), social, replicas, auth: TestAuth.Signed);
 
             r.Ok.Should().BeTrue();
             (100m - await _wallet.GetBalanceAsync(Alice)).Should().Be(charge.OwnerPays);
@@ -211,7 +211,7 @@ namespace deltanium_api.Tests.Services
         }
 
         [Fact]
-        public async Task Monthly_billing_charges_the_opening_month_then_the_storage_used_and_stops_on_delete()
+        public async Task Legacy_escrow_is_never_renewed_from_the_wallet_and_ends_on_delete()
         {
             await Build(enforceFees: true, new()
             {
@@ -224,26 +224,26 @@ namespace deltanium_api.Tests.Services
             var ci = await _econ.QuoteChargeAsync(Alice, image, 2, 0, 1, social: false);
             var cp = await _econ.QuoteChargeAsync(Alice, post, 1, 2, 1, social: false);
             ci.OwnerPays.Should().Be(0.7771m);         // 2,086,124 B × 2 copies × 200 D/GB, one month
-            ci.Quote.RenewalFee.Should().Be(0.7771m);
             cp.OwnerPays.Should().Be(0.1m);            // the minimum, first month only
             cp.Quote.RenewalFee.Should().Be(0.0008m);  // then the storage actually used
 
-            var ri = await _econ.OpenStorageEscrowAsync(Alice, "img", image, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks());
-            var rp = await _econ.OpenStorageEscrowAsync(Alice, "post", post, new[] { "sa" }, 1, "AutoRenew", Blocks(), replicas: 2);
+            var ri = await _econ.OpenStorageEscrowAsync(Alice, "img", image, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
+            var rp = await _econ.OpenStorageEscrowAsync(Alice, "post", post, new[] { "sa" }, 1, "AutoRenew", Blocks(), replicas: 2, auth: TestAuth.Signed);
             ri.Ok.Should().BeTrue(); rp.Ok.Should().BeTrue();
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(100m - 0.7771m - 0.1m);
+            var paid = 100m - 0.7771m - 0.1m;
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(paid);
 
+            // The month ends: nothing is taken from the wallet (no signature), the item goes into grace.
             await _econ.SettleDueAsync(ri.Escrow!.StartAt.AddMonths(1).AddMinutes(1));
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(100m - 0.7771m - 0.1m - 0.7771m - 0.0008m);
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(paid);
+            (await _econ.GetEscrowAsync("img"))!.Status.Should().Be("Grace");
 
             (await _econ.StopRenewalAsync(Alice, new[] { "img", "post", "not-mine" })).Should().Be(2);
             (await _econ.StopRenewalAsync(Bob, new[] { "img" })).Should().Be(0);
             await _econ.SettleDueAsync(ri.Escrow.StartAt.AddMonths(2).AddMinutes(2));
             var ledger = await _wallet.GetLedgerAsync(Alice, 50);
-            ledger.Count(l => l.Kind == "escrow:renew").Should().Be(2); // no renewal after delete
+            ledger.Count(l => l.Kind == "escrow:renew").Should().Be(0);
             (await _econ.GetEscrowAsync("img"))!.Status.Should().Be("Closed");
-            // The post paid for 2 copies but one Store held it: the unreleased half comes back when it closes.
-            ledger.Where(l => l.Kind == "escrow:refund").Sum(l => l.Amount).Should().Be(0.0504m);
         }
 
         [Fact]
@@ -256,7 +256,7 @@ namespace deltanium_api.Tests.Services
             charge.OwnerPays.Should().Be(1m);
             (await _econ.QuoteChargeAsync(null, 600, 1, 2, 12, social: true)).OwnerPays.Should().Be(1m); // no owner given
 
-            var like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa" }, 12, null, null, social: true, replicas: 2);
+            var like = await _econ.OpenStorageEscrowAsync(Alice, "like1", 600, new[] { "sa" }, 12, null, null, social: true, replicas: 2, auth: TestAuth.Signed);
             like.Ok.Should().BeTrue();
             like.Escrow!.PayerAccount.Should().Be(Alice);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(9m);
@@ -268,11 +268,11 @@ namespace deltanium_api.Tests.Services
             await Fund(Alice, 1_000_000m);
             await Fund(StoreA, 100_000m);
             await Fund(StoreB, 100_000m);
-            (await _econ.DepositBondAsync(StoreA, 100_000m)).Ok.Should().BeTrue();
-            (await _econ.DepositBondAsync(StoreB, 100_000m)).Ok.Should().BeTrue();
+            (await _econ.DepositBondAsync(StoreA, 100_000m, auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _econ.DepositBondAsync(StoreB, 100_000m, auth: TestAuth.Signed)).Ok.Should().BeTrue();
 
             // The uploader registered hashes that match nothing on sb: it fails every challenge from day one.
-            var open = await _econ.OpenStorageEscrowAsync(Alice, "junk", 1024L * 1024 * 1024, new[] { "sa", "sb" }, 1, null, Blocks());
+            var open = await _econ.OpenStorageEscrowAsync(Alice, "junk", 1024L * 1024 * 1024, new[] { "sa", "sb" }, 1, null, Blocks(), auth: TestAuth.Signed);
             var e = open.Escrow!;
             for (var i = 0; i < 10; i++)
             {
@@ -291,12 +291,12 @@ namespace deltanium_api.Tests.Services
         public async Task Social_tx_is_not_sponsored_and_topup_cannot_be_submitted()
         {
             await Fund(EconAccounts.NetworkFund, 1_000m);
-            var r = await _econ.ChargeTxFeeAsync("React", Bob, "tx-react"); // Bob has no D: refused, the fund pays nothing
+            var r = await _econ.ChargeTxFeeAsync("React", Bob, "tx-react", 1m, TestAuth.Signed); // Bob has no D: refused, the fund pays nothing
             r.Ok.Should().BeFalse();
             r.Status.Should().Be(402);
             (await _wallet.GetBalanceAsync(EconAccounts.NetworkFund)).Should().Be(1_000m);
 
-            var topup = await _econ.ChargeTxFeeAsync("TopUp", Bob, "tx-topup");
+            var topup = await _econ.ChargeTxFeeAsync("TopUp", Bob, "tx-topup", 1m, TestAuth.Signed);
             topup.Ok.Should().BeFalse();
             topup.Status.Should().Be(403);
         }
@@ -305,20 +305,20 @@ namespace deltanium_api.Tests.Services
         public async Task Escrow_is_unfunded_while_fees_are_not_enforced()
         {
             await Build(enforceFees: false);
-            var r = await _econ.OpenStorageEscrowAsync(Alice, "f-off", 300L * 1024 * 1024, new[] { "sa" }, 12, null, Blocks());
+            var r = await _econ.OpenStorageEscrowAsync(Alice, "f-off", 300L * 1024 * 1024, new[] { "sa" }, 12, null, Blocks(), auth: TestAuth.Signed);
             r.Ok.Should().BeTrue();
             r.Escrow!.TotalFunded.Should().Be(0);
         }
 
         [Fact]
-        public async Task Monthly_settlement_pays_passing_nodes_and_slashes_failing_ones()
+        public async Task Monthly_settlement_pays_passing_nodes_and_holds_back_failing_ones()
         {
             await Fund(Alice, 1_000_000m);
             await Fund(StoreB, 100_000m);
-            (await _econ.DepositBondAsync(StoreB, 100_000m)).Ok.Should().BeTrue();
+            (await _econ.DepositBondAsync(StoreB, 100_000m, auth: TestAuth.Signed)).Ok.Should().BeTrue();
 
             var size = 1024L * 1024 * 1024; // 1 GB → 1,600 D / month for 2 replicas
-            var open = await _econ.OpenStorageEscrowAsync(Alice, "f2", size, new[] { "sa", "sb" }, 1, null, Blocks());
+            var open = await _econ.OpenStorageEscrowAsync(Alice, "f2", size, new[] { "sa", "sb" }, 1, null, Blocks(), auth: TestAuth.Signed);
             open.Ok.Should().BeTrue();
             var e = open.Escrow!;
             for (var i = 0; i < 10; i++)
@@ -331,7 +331,7 @@ namespace deltanium_api.Tests.Services
 
             (await _wallet.GetBalanceAsync(StoreA)).Should().Be(639.2m); // 800 × 79.9%
             (await _wallet.GetBalanceAsync(StoreB)).Should().Be(0m);
-            (await _econ.GetBondAsync(StoreB)).Should().Be(90_000m); // 10% slashed
+            (await _econ.GetBondAsync(StoreB)).Should().Be(100_000m); // no slashing until inspector nodes (a bond moves only with its node's signature)
             var after = await _econ.GetEscrowAsync("f2");
             after!.FailedNodeIds.Should().Contain("sb");
             after.Status.Should().Be("Closed");
@@ -347,13 +347,13 @@ namespace deltanium_api.Tests.Services
         });
 
         [Fact]
-        public async Task Old_prepaid_contract_switches_to_monthly_billing_unless_deleted()
+        public async Task Old_prepaid_contract_ends_into_grace_instead_of_billing_the_wallet()
         {
             await MonthlyPricing();
             await Fund(Alice, 100m);
             const long image = 2_086_124;
-            var kept = await _econ.OpenStorageEscrowAsync(Alice, "old-kept", image, new[] { "sa", "sb" }, 12, "TimeFixed", Blocks());
-            var gone = await _econ.OpenStorageEscrowAsync(Alice, "old-gone", image, new[] { "sa", "sb" }, 12, "TimeFixed", Blocks());
+            var kept = await _econ.OpenStorageEscrowAsync(Alice, "old-kept", image, new[] { "sa", "sb" }, 12, "TimeFixed", Blocks(), auth: TestAuth.Signed);
+            var gone = await _econ.OpenStorageEscrowAsync(Alice, "old-gone", image, new[] { "sa", "sb" }, 12, "TimeFixed", Blocks(), auth: TestAuth.Signed);
             kept.Ok.Should().BeTrue(); gone.Ok.Should().BeTrue();
             (await _econ.StopRenewalAsync(Alice, new[] { "old-gone" })).Should().Be(1); // deleted by the owner
             var balance = await _wallet.GetBalanceAsync(Alice);
@@ -362,15 +362,12 @@ namespace deltanium_api.Tests.Services
             await _econ.SettleDueAsync(end);
 
             var k = (await _econ.GetEscrowAsync("old-kept"))!;
-            k.Status.Should().Be("Active");
-            k.ContractType.Should().Be("AutoRenew");
-            k.ConvertedToMonthly.Should().BeTrue();
-            k.Months.Should().Be(13);
-            k.RenewalFee.Should().Be(0.7771m);         // today's monthly price, not the prepaid rate
+            k.Status.Should().Be("Grace");
+            k.Months.Should().Be(12);
             var g = (await _econ.GetEscrowAsync("old-gone"))!;
             g.Status.Should().Be("Closed");
             g.EndedAt.Should().Be(end);
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(balance - 0.7771m);
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(balance);
         }
 
         [Fact]
@@ -379,7 +376,7 @@ namespace deltanium_api.Tests.Services
             await MonthlyPricing();
             await Fund(Alice, 0.9m);
             const long image = 2_086_124;
-            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", image, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks());
+            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", image, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
             a.Ok.Should().BeTrue();                    // 0.9 − 0.7771 = 0.1229 left
             var start = a.Escrow!.StartAt;
 
@@ -402,7 +399,7 @@ namespace deltanium_api.Tests.Services
         {
             await MonthlyPricing();
             await Fund(Alice, 0.5m);                   // one copy: 0.3886 D a month, so the first renewal fails
-            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_086_124, new[] { "sa" }, 1, "AutoRenew", Blocks(), replicas: 1);
+            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_086_124, new[] { "sa" }, 1, "AutoRenew", Blocks(), replicas: 1, auth: TestAuth.Signed);
             a.Ok.Should().BeTrue();
             var start = a.Escrow!.StartAt;
             await _econ.SettleDueAsync(start.AddMonths(1).AddMinutes(1));       // renewal fails: grace
@@ -424,9 +421,9 @@ namespace deltanium_api.Tests.Services
             await MonthlyPricing();
             await Fund(Alice, 10m);
             await Fund(Bob, 10m);
-            var post = await _econ.OpenStorageEscrowAsync(Alice, "post", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks());
-            var like = await _econ.OpenStorageEscrowAsync(Bob, "like", 500, new[] { "sa" }, 1, "AutoRenew", Blocks());
-            var elsewhere = await _econ.OpenStorageEscrowAsync(Bob, "like2", 500, new[] { "sb" }, 1, "AutoRenew", Blocks());
+            var post = await _econ.OpenStorageEscrowAsync(Alice, "post", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
+            var like = await _econ.OpenStorageEscrowAsync(Bob, "like", 500, new[] { "sa" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
+            var elsewhere = await _econ.OpenStorageEscrowAsync(Bob, "like2", 500, new[] { "sb" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
             var now = post.Escrow!.StartAt.AddDays(1);
 
             (await _econ.StopRenewalOfChildrenAsync("sa", "post", new[] { "like" }, now)).Should().Be(0); // post still active
@@ -450,7 +447,7 @@ namespace deltanium_api.Tests.Services
         {
             await MonthlyPricing();
             await Fund(Alice, 0.9m);
-            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_086_124, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks());
+            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_086_124, new[] { "sa", "sb" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
             a.Ok.Should().BeTrue();
             var start = a.Escrow!.StartAt;
             long U(DateTime t) => StorageTermRow.Unix(t);
@@ -478,7 +475,7 @@ namespace deltanium_api.Tests.Services
         {
             await MonthlyPricing();
             await Fund(Alice, 10m);
-            (await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks())).Ok.Should().BeTrue();
+            (await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed)).Ok.Should().BeTrue();
             // An IIS recycle overlaps the old and new process: both run the first worker tick.
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -497,7 +494,7 @@ namespace deltanium_api.Tests.Services
         {
             await MonthlyPricing();
             await Fund(Alice, 10m);
-            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks());
+            var a = await _econ.OpenStorageEscrowAsync(Alice, "a", 2_108, new[] { "sa" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
             await _econ.StopRenewalAsync(Alice, new[] { "a" });
             (await TermRows()).Last().Should().Be(("a", "stopped", StorageTermRow.Unix(a.Escrow!.StartAt.AddMonths(1).AddDays(7))));
         }
@@ -513,60 +510,39 @@ namespace deltanium_api.Tests.Services
         }
 
         [Fact]
-        public async Task AutoRenew_charges_owner_then_enters_grace_and_expires()
+        public async Task AutoRenew_takes_nothing_from_the_wallet_then_grace_and_expiry()
         {
             await Fund(Alice, 2_000m);
             var size = 1024L * 1024 * 1024; // 800 D / month, single replica
-            var open = await _econ.OpenStorageEscrowAsync(Alice, "f3", size, new[] { "sa" }, 1, "AutoRenew", Blocks());
+            var open = await _econ.OpenStorageEscrowAsync(Alice, "f3", size, new[] { "sa" }, 1, "AutoRenew", Blocks(), auth: TestAuth.Signed);
             open.Ok.Should().BeTrue();
             var start = open.Escrow!.StartAt;
+            var after = await _wallet.GetBalanceAsync(Alice);
 
             await _econ.SettleDueAsync(start.AddMonths(1).AddMinutes(1));
             var e = await _econ.GetEscrowAsync("f3");
-            e!.Months.Should().Be(2);
-            e.Status.Should().Be("Active");
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(400m);
+            e!.Months.Should().Be(1);
+            e.Status.Should().Be("Grace");
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(after);
 
-            await _econ.SettleDueAsync(start.AddMonths(2).AddMinutes(1));
-            e = await _econ.GetEscrowAsync("f3");
-            e!.Status.Should().Be("Grace");
-
-            await _econ.SettleDueAsync(start.AddMonths(2).AddDays(31));
+            await _econ.SettleDueAsync(start.AddMonths(1).AddDays(31));
             (await _econ.GetEscrowAsync("f3"))!.Status.Should().Be("Expired");
         }
 
         // ---------- §7 bandwidth ----------
 
         [Fact]
-        public async Task Every_byte_served_is_charged_to_owner_and_paid_to_serving_store()
+        public async Task Reads_are_counted_but_never_billed()
         {
             await Fund(Alice, 1_000_000m);
             var size = 100L * 1024 * 1024;
-            (await _econ.OpenStorageEscrowAsync(Alice, "f4", size, new[] { "sa" }, 12, null, Blocks())).Ok.Should().BeTrue();
+            (await _econ.OpenStorageEscrowAsync(Alice, "f4", size, new[] { "sa" }, 12, null, Blocks(), auth: TestAuth.Signed)).Ok.Should().BeTrue();
             var before = await _wallet.GetBalanceAsync(Alice);
-
-            // No free reads: the first read is charged.
             await _econ.RecordEgressAsync("sa", StoreA, "f4", 1024L * 1024 * 1024, DateTime.UtcNow); // 1 GiB
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(before - 300m);
-            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(255m); // 85%
-
-            // A small read of a small item is charged too, and only once per byte.
-            await _econ.RecordEgressAsync("sa", StoreA, "f4", 2048, DateTime.UtcNow);
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(before - 300m - Math.Round(2048m / (1024m * 1024m * 1024m) * 300m, 10));
-        }
-
-        [Fact]
-        public async Task Egress_cap_stops_charging_and_flags_file()
-        {
-            await Fund(Alice, 1_000_000m);
-            (await _econ.OpenStorageEscrowAsync(Alice, "f5", 100L * 1024 * 1024, new[] { "sa" }, 12, null, Blocks())).Ok.Should().BeTrue();
-            await _econ.SetEgressCapAsync(Alice, 100m);
-            var before = await _wallet.GetBalanceAsync(Alice);
-
-            await _econ.RecordEgressAsync("sa", StoreA, "f5", 2L * 1024 * 1024 * 1024, DateTime.UtcNow);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(before);
-            (await _econ.GetEscrowAsync("f5"))!.EgressCapped.Should().BeTrue();
+            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(0m);
         }
+
 
         // ---------- §8 bonds ----------
 
@@ -574,13 +550,13 @@ namespace deltanium_api.Tests.Services
         public async Task Bond_deposit_requires_registered_node_and_withdrawal_waits()
         {
             await Fund(Alice, 1_000m);
-            (await _econ.DepositBondAsync(Alice, 100m)).Ok.Should().BeFalse();
+            (await _econ.DepositBondAsync(Alice, 100m, auth: TestAuth.Signed)).Ok.Should().BeFalse();
 
             await Fund(StoreA, 200_000m);
-            (await _econ.DepositBondAsync(StoreA, 150_000m)).Ok.Should().BeTrue();
+            (await _econ.DepositBondAsync(StoreA, 150_000m, auth: TestAuth.Signed)).Ok.Should().BeTrue();
             (await _econ.RequiredBondAsync(StoreA)).Should().Be(100_000m);
 
-            var (ok, _, wd) = await _econ.RequestBondWithdrawalAsync(StoreA, 50_000m);
+            var (ok, _, wd) = await _econ.RequestBondWithdrawalAsync(StoreA, 50_000m, auth: TestAuth.Signed);
             ok.Should().BeTrue();
             (await _econ.ProcessBondWithdrawalsAsync(DateTime.UtcNow)).Should().Be(0);
             (await _econ.ProcessBondWithdrawalsAsync(wd!.UnlockAt.AddMinutes(1))).Should().Be(1);
@@ -594,7 +570,7 @@ namespace deltanium_api.Tests.Services
             var nodes = new List<BlockCreatorNode> { new() { PublicKey = Blocker, LastSeen = DateTime.UtcNow } };
             (await _econ.PickBlockerAsync(nodes)).Should().BeNull();
             await Fund(Blocker, 500_000m);
-            (await _econ.DepositBondAsync(Blocker, 500_000m)).Ok.Should().BeTrue();
+            (await _econ.DepositBondAsync(Blocker, 500_000m, auth: TestAuth.Signed)).Ok.Should().BeTrue();
             (await _econ.PickBlockerAsync(nodes))!.PublicKey.Should().Be(Blocker);
         }
 
@@ -605,7 +581,7 @@ namespace deltanium_api.Tests.Services
         {
             await Fund(Bob, 10_000m);
             await _econ.SetPlanAsync(Alice, 1_000m);
-            var (ok, _, _, sub) = await _econ.SubscribeAsync(Bob, Alice, 2);
+            var (ok, _, _, sub) = await _econ.SubscribeAsync(Bob, Alice, 2, 2_000m, TestAuth.Signed);
             ok.Should().BeTrue();
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(1_800m);
             (await _wallet.GetBalanceAsync(Bob)).Should().Be(8_000m);
@@ -630,8 +606,8 @@ namespace deltanium_api.Tests.Services
         public async Task Tip_requires_registered_recipient()
         {
             await Fund(Bob, 1_000m);
-            (await _econ.TipAsync(Bob, "nobody", 100m, null)).Status.Should().Be(404);
-            (await _econ.TipAsync(Bob, Alice, 100m, "post-1")).Ok.Should().BeTrue();
+            (await _econ.TipAsync(Bob, "nobody", 100m, null, auth: TestAuth.Signed)).Status.Should().Be(404);
+            (await _econ.TipAsync(Bob, Alice, 100m, "post-1", auth: TestAuth.Signed)).Ok.Should().BeTrue();
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(90m);
         }
 
@@ -642,13 +618,13 @@ namespace deltanium_api.Tests.Services
         {
             var (_, _, order) = await _wallet.CreateTopUpOrderAsync(Alice, 1_000_000m, "transfer");
             await _wallet.CompleteTopUpOrderAsync(order!.Id); // 970,000 D, reserve 970,000 VND
-            await _wallet.TransferAsync(Alice, StoreA, 200_000m);
+            await _wallet.TransferAsync(Alice, StoreA, 200_000m, auth: TestAuth.Signed);
 
-            (await _econ.RequestRedemptionAsync(StoreA, 200_000m)).Status.Should().Be(403);
+            (await _econ.RequestRedemptionAsync(StoreA, 200_000m, auth: TestAuth.Signed)).Status.Should().Be(403);
             await _econ.SetPayeeAsync(StoreA, true, "node", "VCB-123");
-            (await _econ.RequestRedemptionAsync(StoreA, 50_000m)).Status.Should().Be(400); // below minimum
+            (await _econ.RequestRedemptionAsync(StoreA, 50_000m, auth: TestAuth.Signed)).Status.Should().Be(400); // below minimum
 
-            var (ok, _, _, req) = await _econ.RequestRedemptionAsync(StoreA, 200_000m);
+            var (ok, _, _, req) = await _econ.RequestRedemptionAsync(StoreA, 200_000m, auth: TestAuth.Signed);
             ok.Should().BeTrue();
             req!.Status.Should().Be("pending");
             req.PayoutVnd.Should().Be(198_000m);
@@ -664,9 +640,58 @@ namespace deltanium_api.Tests.Services
         {
             await Fund(StoreA, 150_000m);
             await _econ.SetPayeeAsync(StoreA, true, "node", null);
-            var (_, _, _, req) = await _econ.RequestRedemptionAsync(StoreA, 150_000m);
+            var (_, _, _, req) = await _econ.RequestRedemptionAsync(StoreA, 150_000m, auth: TestAuth.Signed);
             (await _econ.RejectRedemptionAsync(req!.Id, "bank details wrong")).Ok.Should().BeTrue();
             (await _wallet.GetBalanceAsync(StoreA)).Should().Be(150_000m);
+        }
+
+        // ---------- every debit of a user's D needs their signature ----------
+
+        [Fact]
+        public async Task Nothing_takes_a_users_D_without_their_signed_request()
+        {
+            await Fund(Alice, 1_000m);
+            await Fund(EconAccounts.NetworkFund, 100m);
+            (await _wallet.TransferAsync(Alice, Bob, 10m)).Error.Should().Contain("owner's signed request");
+            (await _wallet.SettleFeeAsync(Alice, 10m, FeeTypes.Storage, new[] { (StoreA, 1m) }, "c", "x")).Ok.Should().BeFalse();
+            (await _econ.TipAsync(Alice, Bob, 5m, null)).Ok.Should().BeFalse();
+            (await _econ.ChargeTxFeeAsync("Follow", Alice, "t-nosig")).Status.Should().Be(402); // no signed fee
+            (await _econ.ChargeTxFeeAsync("Follow", Alice, "t-low", 0.5m, TestAuth.Signed)).Status.Should().Be(402);
+            (await _econ.ChargeTxFeeAsync("Follow", Alice, "t-id", 1m, TestAuth.Signed, idSigned: false)).Status.Should().Be(400);
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(1_000m);
+            // System accounts need no user signature.
+            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(EconAccounts.NetworkFund, Bob, 1m, "grant", null) }, null)).Ok.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task A_signed_debit_keeps_the_request_on_each_of_its_rows_and_only_there()
+        {
+            await Fund(Alice, 100m);
+            (await _wallet.SettleFeeAsync(Alice, 10m, FeeTypes.Storage, new[] { (StoreA, 1m) }, "c-1", "x", auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            var rows = (await _wallet.GetLedgerAsync(Alice, 20)).Where(e => e.RefId == "c-1").ToList();
+            rows.Should().NotBeEmpty();
+            rows.Should().OnlyContain(e => e.FromPublicKey == Alice && e.Auth != null && e.Auth.Contains("test-signature"));
+            (await _wallet.GetLedgerAsync(Alice, 20)).Where(e => e.FromPublicKey != Alice)
+                .Should().NotBeEmpty().And.OnlyContain(e => e.Auth == null); // her top-up came from a system account
+        }
+
+        [Fact]
+        public async Task Subscription_takes_only_the_amount_the_subscriber_signed()
+        {
+            await Fund(Bob, 10_000m);
+            await _econ.SetPlanAsync(Alice, 1_000m);
+            (await _econ.SubscribeAsync(Bob, Alice, 2, 1_000m, TestAuth.Signed)).Status.Should().Be(409); // price is 2,000
+            (await _econ.SubscribeAsync(Bob, Alice, 2, null, TestAuth.Signed)).Status.Should().Be(409);
+            (await _wallet.GetBalanceAsync(Bob)).Should().Be(10_000m);
+        }
+
+        [Fact]
+        public async Task Slashing_waits_for_inspectors_and_leaves_the_bond_alone()
+        {
+            await Fund(StoreA, 200_000m);
+            (await _econ.DepositBondAsync(StoreA, 100_000m, TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _econ.SlashAsync(StoreA, 10m, "test", null)).Should().BeNull();
+            (await _econ.GetBondAsync(StoreA)).Should().Be(100_000m);
         }
 
         // ---------- §5 tx fees ----------
@@ -677,13 +702,13 @@ namespace deltanium_api.Tests.Services
             await Fund(EconAccounts.NetworkFund, 100m);
             await Fund(Alice, 100m);
 
-            var follow = await _econ.ChargeTxFeeAsync("Follow", Alice, "t1");
+            var follow = await _econ.ChargeTxFeeAsync("Follow", Alice, "t1", 1m, TestAuth.Signed);
             follow.Ok.Should().BeTrue();
             follow.Payer.Should().Be(Alice);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(99m);
             (await _wallet.GetBalanceAsync(EconAccounts.NetworkFund)).Should().Be(100.1m); // gets its 10% share, pays nothing
 
-            var transfer = await _econ.ChargeTxFeeAsync("Transfer", Alice, "t2");
+            var transfer = await _econ.ChargeTxFeeAsync("Transfer", Alice, "t2", 1m, TestAuth.Signed);
             transfer.Payer.Should().Be(Alice);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(98m);
             (await _wallet.GetBalanceAsync(EconAccounts.BlockerFeePool)).Should().Be(1.6m);

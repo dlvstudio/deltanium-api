@@ -248,13 +248,13 @@ namespace DeltaniumApi.Services
         /// once; paying it again returns the first payment.
         /// </summary>
         public async Task<(bool Ok, int Status, string Error)> PayStoreMonthAsync(string owner, string fileId, string contractId,
-            string storePublicKey, decimal fee, long periodStart, long periodEnd)
+            string storePublicKey, decimal fee, long periodStart, long periodEnd, SignedRequest? auth = null)
         {
             if (await GetStorePaymentAsync(contractId) != null) return (true, 200, "");
             if (fee > 0)
             {
                 var r = await _wallet.SettleFeeAsync(owner, fee, FeeTypes.Storage, new[] { (storePublicKey, 1m) }, contractId,
-                    $"Storage month for {fileId}");
+                    $"Storage month for {fileId}", auth: auth);
                 if (!r.Ok) return (false, 402, $"Storage fee {fee} D not paid: {r.Error}");
             }
             await _docs.PutAsync(CStorePay, contractId, new StorePayment
@@ -449,7 +449,7 @@ namespace DeltaniumApi.Services
         /// </summary>
         public async Task<(bool Ok, int Status, string Error, StorageEscrow? Escrow, StorageQuote? Quote)> OpenStorageEscrowAsync(
             string owner, string fileId, long sizeBytes, IReadOnlyList<string> storeNodeIds, int months,
-            string? contractType, IReadOnlyList<FileBlockHash>? blocks, bool social = false, int replicas = 0)
+            string? contractType, IReadOnlyList<FileBlockHash>? blocks, bool social = false, int replicas = 0, SignedRequest? auth = null)
         {
             var charge = await QuoteChargeAsync(owner, sizeBytes, storeNodeIds.Distinct().Count(), replicas, months, social);
             var target = charge.Replicas;
@@ -494,7 +494,7 @@ namespace DeltaniumApi.Services
                 {
                     new LedgerMove(owner, EconAccounts.Escrow(fileId), quote.TotalFee, "escrow:fund",
                         $"Storage {quote.SizeBytes} B × {quote.Replicas} replicas × {quote.Months} mo")
-                }, fileId);
+                }, fileId, auth: auth);
                 if (!r.Ok) return (false, 402, $"Storage fee {quote.TotalFee} D not paid: {r.Error}", null, quote);
                 escrow.PayerAccount = owner;
                 escrow.TotalFunded = quote.TotalFee;
@@ -797,15 +797,10 @@ namespace DeltaniumApi.Services
                 e.GraceUntil = null;
                 return;
             }
-            // The owner pays every renewal. Items once funded by the old free tier are billed to their owner too.
-            var payer = e.OwnerPublicKey;
-            e.FreeTier = false;
-            // Renewals pay the storage actually used; the first month carried the minimum (opening) fee.
-            var fee = e.RenewalFee > 0 ? e.RenewalFee : e.MonthlyFee;
-            var r = await _wallet.ApplyMovesAsync(new[]
-            {
-                new LedgerMove(payer, EconAccounts.Escrow(e.Id), fee, "escrow:renew", $"Auto-renew month {e.Months + 1}")
-            }, e.Id);
+            // Nothing takes the owner's D without their signature: a funded legacy escrow is not renewed from the
+            // wallet. It goes into grace, then ends (new storage is renewed by the user, month by month, at the Stores).
+            var r = (Ok: false, Error: "no auto-renewal: only the owner can pay, with their signature");
+            var fee = 0m;
             if (r.Ok)
             {
                 e.Months++;
@@ -1186,28 +1181,8 @@ namespace DeltaniumApi.Services
             var usage = await _docs.GetAsync<EgressUsage>(CEgress, id) ?? new EgressUsage { Id = id, Period = period, FileId = fileId };
             usage.Bytes += bytes;
 
-            // Every byte served is paid by the owner (no free reads: a free allowance is an open door for spam).
-            var over = usage.Bytes - usage.ChargedBytes;
-            if (over > 0)
-            {
-                var cost = Math.Round(over / (1024m * 1024m * 1024m) * EgressPricePerGb, 10);
-                var cap = await _docs.GetAsync<EgressCap>(CEgressCap, owner);
-                var spendId = $"{period}|{owner}";
-                var spent = await _docs.GetAsync<EgressUsage>(CEgressSpend, spendId) ?? new EgressUsage { Id = spendId, Period = period };
-                if (cap != null && cap.MaxDPerMonth > 0 && spent.ChargedD + cost > cap.MaxDPerMonth)
-                {
-                    if (e != null) { e.EgressCapped = true; await SaveEscrowAsync(e); }
-                }
-                else if (cost > 0)
-                {
-                    var r = await _wallet.SettleFeeAsync(owner, cost, FeeTypes.Bandwidth,
-                        new[] { (nodePublicKey, 1m) }, fileId, $"Egress {over} B ({period})");
-                    if (r.Ok) { usage.ChargedD += cost; spent.ChargedD += cost; }
-                    else usage.UnpaidD += cost;
-                    await _docs.PutAsync(CEgressSpend, spendId, spent);
-                }
-                usage.ChargedBytes += over;
-            }
+            // Reads are free for now (your own items, items shared with you, public items): they are counted, never
+            // billed. Billing the owner from a Store's count would take their D without their signature.
             await _docs.PutAsync(CEgress, id, usage);
         }
 
@@ -1228,7 +1203,7 @@ namespace DeltaniumApi.Services
             return StoreBondBase + StoreBondPer100Gb * per100Gb;
         }
 
-        public async Task<(bool Ok, string Error)> DepositBondAsync(string callerPublicKey, decimal amount)
+        public async Task<(bool Ok, string Error)> DepositBondAsync(string callerPublicKey, decimal amount, SignedRequest? auth = null)
         {
             var node = await FindNodeAsync(callerPublicKey);
             if (node == null) return (false, "Caller is not a registered Store or Block Creator node");
@@ -1236,10 +1211,11 @@ namespace DeltaniumApi.Services
             return await _wallet.ApplyMovesAsync(new[]
             {
                 new LedgerMove(node.Value.PublicKey, EconAccounts.Bond(node.Value.PublicKey), amount, "bond:deposit", "Node bond deposit")
-            }, null);
+            }, null, auth: auth);
         }
 
-        public async Task<(bool Ok, string Error, BondWithdrawal? Request)> RequestBondWithdrawalAsync(string callerPublicKey, decimal amount)
+        public async Task<(bool Ok, string Error, BondWithdrawal? Request)> RequestBondWithdrawalAsync(string callerPublicKey, decimal amount,
+            SignedRequest? auth = null)
         {
             var node = await FindNodeAsync(callerPublicKey);
             if (node == null) return (false, "Caller is not a registered node", null);
@@ -1250,7 +1226,8 @@ namespace DeltaniumApi.Services
                 Id = node.Value.PublicKey,
                 Amount = amount,
                 UnlockAt = DateTime.UtcNow.AddDays(BondWithdrawDelayDays),
-                Status = "pending"
+                Status = "pending",
+                Auth = auth?.ToJson() // the node's signed request: paid out with it after the delay
             };
             await _docs.PutAsync(CBondWd, wd.Id, wd);
             return (true, "", wd);
@@ -1265,7 +1242,13 @@ namespace DeltaniumApi.Services
                 var bal = await GetBondAsync(wd.Id);
                 var amt = Math.Min(wd.Amount, bal);
                 if (amt > 0)
-                    await _wallet.ApplyMovesAsync(new[] { new LedgerMove(EconAccounts.Bond(wd.Id), wd.Id, amt, "bond:withdraw", "Bond withdrawal after delay") }, null);
+                {
+                    // Pays exactly what was signed for; a bond that shrank meanwhile waits (no partial payout under that signature).
+                    if (amt != wd.Amount) continue;
+                    var r = await _wallet.ApplyMovesAsync(new[] { new LedgerMove(EconAccounts.Bond(wd.Id), wd.Id, amt, "bond:withdraw", "Bond withdrawal after delay") },
+                        null, auth: SignedRequest.FromJson(wd.Auth));
+                    if (!r.Ok) { _log?.LogWarning("Bond withdrawal of {Node} not paid: {Err}", wd.Id, r.Error); continue; }
+                }
                 wd.Status = "done";
                 await _docs.PutAsync(CBondWd, wd.Id, wd);
                 done++;
@@ -1277,6 +1260,12 @@ namespace DeltaniumApi.Services
         public async Task<SlashEvent?> SlashAsync(string nodePublicKey, decimal percent, string reason, string? refId,
             IReadOnlyCollection<string>? affectedAccounts = null)
         {
+            // A bond is the node's own D: it moves only with the node's signature. Penalties wait for independent
+            // inspector nodes and a rule both sides signed up to; until then nothing is slashed.
+            _log?.LogWarning("Slash of {Node} refused: slashing waits for inspector nodes", nodePublicKey);
+            await Task.CompletedTask;
+            return null;
+#pragma warning disable CS0162 // kept for when penalties come back with a signed rule
             var bondAcc = EconAccounts.Bond(nodePublicKey);
             var bal = await _wallet.GetBalanceAsync(bondAcc);
             var amount = Math.Round(bal * Math.Clamp(percent, 0, 100) / 100m, 10);
@@ -1298,6 +1287,7 @@ namespace DeltaniumApi.Services
             }
             await _docs.PutAsync(CSlash, ev.Id, ev);
             return ev;
+#pragma warning restore CS0162
         }
 
         public async Task<List<SlashEvent>> ListSlashesAsync(int limit = 100) =>
@@ -1343,13 +1333,18 @@ namespace DeltaniumApi.Services
         /// keys, so a free tx is free chain spam). TopUp txs are made by Central itself when Super Admin approves an
         /// order and never come through this path.
         /// </summary>
-        public async Task<(bool Ok, int Status, string Error, decimal Fee, string? Payer)> ChargeTxFeeAsync(string type, string from, string txId)
+        public async Task<(bool Ok, int Status, string Error, decimal Fee, string? Payer)> ChargeTxFeeAsync(string type, string from, string txId,
+            decimal? signedFee = null, SignedRequest? auth = null, bool idSigned = true)
         {
             if (string.Equals(type, "TopUp", StringComparison.OrdinalIgnoreCase))
                 return (false, 403, "TopUp transactions are issued by Central only", 0, null);
             if (!_wallet.EnforceFees || TxFee <= 0) return (true, 200, "", 0, null);
+            // The sender signs the fee they agree to pay (the tx's "fee" field in the signed body).
+            if (!idSigned) return (false, 400, "The signed tx must carry its own id (the fee is booked against it)", TxFee, from);
+            if (signedFee is not { } agreed || agreed < TxFee)
+                return (false, 402, $"This tx costs {TxFee} D: set \"fee\" to at least {TxFee} in the signed tx", TxFee, from);
             var r = await _wallet.SettleFeeAsync(from, TxFee, FeeTypes.Tx,
-                new[] { (EconAccounts.BlockerFeePool, 1m) }, txId, $"Tx fee {type}", force: true);
+                new[] { (EconAccounts.BlockerFeePool, 1m) }, txId, $"Tx fee {type}", force: true, auth: auth);
             return r.Ok ? (true, 200, "", TxFee, from) : (false, 402, $"Tx fee {TxFee} D not paid: {r.Error}", TxFee, from);
         }
 
@@ -1379,7 +1374,8 @@ namespace DeltaniumApi.Services
             return Epoch(d.AddMonths(1));
         }
 
-        public async Task<(bool Ok, int Status, string Error, Subscription? Sub)> SubscribeAsync(string subscriber, string creator, int months)
+        public async Task<(bool Ok, int Status, string Error, Subscription? Sub)> SubscribeAsync(string subscriber, string creator, int months,
+            decimal? signedAmount = null, SignedRequest? auth = null)
         {
             months = Math.Clamp(months, 1, 12);
             if (SameKey(subscriber, creator)) return (false, 400, "Cannot subscribe to yourself", null);
@@ -1397,8 +1393,11 @@ namespace DeltaniumApi.Services
             for (var i = 1; i < months; i++) end = NextEpoch(end);
 
             var cost = plan.PricePerMonthD * months;
+            // The subscriber signs the amount: a plan whose price changed after they saw it is not charged.
+            if (signedAmount is not { } signed || decimal.Round(signed, 10) != decimal.Round(cost, 10))
+                return (false, 409, $"This subscription costs {cost} D; sign that amount (\"amount\") to pay it", null);
             var r = await _wallet.SettleFeeAsync(subscriber.Trim(), cost, FeeTypes.Creator,
-                new[] { (creator.Trim(), 1m) }, id.Length > 64 ? null : id, $"Subscription {start}..{end}", force: true);
+                new[] { (creator.Trim(), 1m) }, id.Length > 64 ? null : id, $"Subscription {start}..{end}", force: true, auth: auth);
             if (!r.Ok) return (false, 402, r.Error, null);
 
             sub.PaidThroughEpoch = end;
@@ -1440,14 +1439,15 @@ namespace DeltaniumApi.Services
             return DateTime.TryParseExact(epoch + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
         }
 
-        public async Task<(bool Ok, int Status, string Error)> TipAsync(string from, string to, decimal amount, string? refId, string? ledgerRef = null)
+        public async Task<(bool Ok, int Status, string Error)> TipAsync(string from, string to, decimal amount, string? refId, string? ledgerRef = null,
+            SignedRequest? auth = null)
         {
             if (amount <= 0) return (false, 400, "Amount must be positive");
             if (SameKey(from, to)) return (false, 400, "Cannot tip yourself");
             if (!await _storage.IsPublicKeyRegisteredAsync(to)) return (false, 404, "Recipient is not a registered user");
             var rowRef = ledgerRef ?? refId;
             var r = await _wallet.SettleFeeAsync(from.Trim(), amount, FeeTypes.Creator, new[] { (to.Trim(), 1m) },
-                rowRef is { Length: > 64 } ? rowRef[..64] : rowRef, "Tip" + (refId != null ? $" for {refId}" : ""), force: true);
+                rowRef is { Length: > 64 } ? rowRef[..64] : rowRef, "Tip" + (refId != null ? $" for {refId}" : ""), force: true, auth: auth);
             return r.Ok ? (true, 200, "") : (false, 402, r.Error);
         }
 
@@ -1504,7 +1504,8 @@ namespace DeltaniumApi.Services
             return required == 0 ? 1m : (deposits - paidOut) / required;
         }
 
-        public async Task<(bool Ok, int Status, string Error, RedemptionRequest? Request)> RequestRedemptionAsync(string callerPublicKey, decimal amountD)
+        public async Task<(bool Ok, int Status, string Error, RedemptionRequest? Request)> RequestRedemptionAsync(string callerPublicKey, decimal amountD,
+            SignedRequest? auth = null)
         {
             var account = await ResolveAccountAsync(callerPublicKey);
             var payee = await _docs.GetAsync<Payee>(CPayee, account);
@@ -1524,7 +1525,7 @@ namespace DeltaniumApi.Services
             var r = await _wallet.ApplyMovesAsync(new[]
             {
                 new LedgerMove(account, EconAccounts.RedemptionHold, amountD, "redeem:hold", $"Redemption {req.Id}")
-            }, req.Id);
+            }, req.Id, auth: auth);
             if (!r.Ok) return (false, 402, r.Error, null);
             req.Status = await ReserveRatioAsync() >= 1m ? "pending" : "queued";
             await _docs.PutAsync(CRedemption, req.Id, req);

@@ -238,6 +238,8 @@ namespace DeltaniumApi.Models
         public DateTime UnlockAt { get; set; }
         /// <summary>pending | done | cancelled</summary>
         public string Status { get; set; } = "pending";
+        /// <summary>The node's signed withdrawal request (JSON); the payout carries it.</summary>
+        public string? Auth { get; set; }
     }
 
     public class SlashEvent

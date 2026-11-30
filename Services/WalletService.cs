@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS wallet_ledger (
   RefId VARCHAR(64) NULL,
   Memo VARCHAR(512) NULL,
   CreatedAt DATETIME(6) NOT NULL,
+  Auth MEDIUMTEXT NULL,
   INDEX IX_wallet_ledger_from (FromPublicKey),
   INDEX IX_wallet_ledger_to (ToPublicKey),
   INDEX IX_wallet_ledger_created (CreatedAt)
@@ -140,6 +141,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                     "ALTER TABLE wallet_accounts MODIFY PublicKey VARCHAR(200) NOT NULL;",
                     "ALTER TABLE wallet_ledger MODIFY FromPublicKey VARCHAR(200) NULL;",
                     "ALTER TABLE wallet_ledger MODIFY ToPublicKey VARCHAR(200) NULL;",
+                    "ALTER TABLE wallet_ledger ADD COLUMN Auth MEDIUMTEXT NULL;",
                 })
                 {
                     try { await _db.Database.ExecuteSqlRawAsync(sql); } catch { /* already applied */ }
@@ -265,7 +267,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
         // ---------- transfers & fees ----------
 
         public async Task<(bool Ok, string Error)> TransferAsync(
-            string fromPublicKey, string toPublicKey, decimal amount, string? memo = null, string? refId = null)
+            string fromPublicKey, string toPublicKey, decimal amount, string? memo = null, string? refId = null, SignedRequest? auth = null)
         {
             fromPublicKey = Norm(fromPublicKey);
             toPublicKey = Norm(toPublicKey);
@@ -273,15 +275,15 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             if (fromPublicKey == toPublicKey) return (false, "Cannot transfer to self");
             if (EconAccounts.IsSystem(toPublicKey) || toPublicKey == TreasuryKey)
                 return (false, "Cannot transfer to a system account");
-            return await ApplyMovesAsync(new[] { new LedgerMove(fromPublicKey, toPublicKey, amount, "transfer", memo) }, refId);
+            return await ApplyMovesAsync(new[] { new LedgerMove(fromPublicKey, toPublicKey, amount, "transfer", memo) }, refId, auth: auth);
         }
 
         /// <summary>Legacy flat fee (v1). v2 callers use <see cref="SettleFeeAsync"/>.</summary>
         public async Task<(bool Ok, string Error)> DebitFeeAsync(
-            string payerPublicKey, decimal amount, string? memo = null, string? refId = null)
+            string payerPublicKey, decimal amount, string? memo = null, string? refId = null, SignedRequest? auth = null)
         {
             if (!EnforceFees || amount <= 0) return (true, "");
-            return await SettleFeeAsync(Norm(payerPublicKey), amount, "other", Array.Empty<(string, decimal)>(), refId, memo ?? "Network fee", force: true);
+            return await SettleFeeAsync(Norm(payerPublicKey), amount, "other", Array.Empty<(string, decimal)>(), refId, memo ?? "Network fee", force: true, auth: auth);
         }
 
         /// <summary>
@@ -296,14 +298,15 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             IReadOnlyCollection<(string Account, decimal Weight)> serviceRecipients,
             string? refId,
             string? memo,
-            bool force = false)
+            bool force = false,
+            SignedRequest? auth = null)
         {
             if (amount <= 0) return (true, "");
             payer = Norm(payer);
             if (!force && !EnforceFees && !EconAccounts.IsSystem(payer)) return (true, "");
 
             var moves = BuildFeeMoves(payer, amount, feeType, serviceRecipients, memo);
-            return await ApplyMovesAsync(moves, refId);
+            return await ApplyMovesAsync(moves, refId, auth: auth);
         }
 
         public List<LedgerMove> BuildFeeMoves(
@@ -479,10 +482,17 @@ CREATE TABLE IF NOT EXISTS topup_orders (
 
         /// <summary>Apply all legs atomically: either every leg is booked or none.</summary>
         public async Task<(bool Ok, string Error)> ApplyMovesAsync(
-            IReadOnlyCollection<LedgerMove> moves, string? refId, bool allowNegativeFrom = false)
+            IReadOnlyCollection<LedgerMove> moves, string? refId, bool allowNegativeFrom = false, SignedRequest? auth = null)
         {
             var legs = moves.Select(m => m with { From = m.From == null ? null : Norm(m.From), To = Norm(m.To) }).ToList();
             if (legs.Count == 0) return (true, "");
+            // Only the owner can take D out of their account: every such leg carries their signed request, which the
+            // Blockers check against the rows (LedgerRowAuth). Without it, nothing is booked.
+            var unsigned = legs.FirstOrDefault(m => NeedsOwnerSignature(m.From) &&
+                                                    (auth == null || string.IsNullOrEmpty(auth.Signature) || string.IsNullOrEmpty(auth.Body)));
+            if (unsigned != null)
+                return (false, $"Taking D from {unsigned.From} needs the owner's signed request");
+            var authJson = auth?.ToJson();
             if (legs.Any(m => m.Amount <= 0)) return (false, "Amount must be positive");
             // The ledger keeps 10 decimals (1e-10 D is the smallest unit, the chain's LedgerRows carry F10): round here,
             // the way the database would, and drop legs that round to nothing instead of booking 0 D rows the chain refuses.
@@ -513,7 +523,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                         var accounts = await _db.WalletAccounts
                             .FromSqlRaw($"SELECT * FROM wallet_accounts WHERE PublicKey IN ({marks}) ORDER BY PublicKey FOR UPDATE", args)
                             .ToDictionaryAsync(a => a.PublicKey);
-                        var err = Book(legs, accounts, a => _db.WalletAccounts.Add(a), allowNegativeFrom, refId, e => _db.WalletLedger.Add(e));
+                        var err = Book(legs, accounts, a => _db.WalletAccounts.Add(a), allowNegativeFrom, refId, e => _db.WalletLedger.Add(e), authJson, NeedsOwnerSignature);
                         if (err != null) { await tx.RollbackAsync(); DetachWalletRows(); return (false, err); }
                         await _db.SaveChangesAsync();
                         await tx.CommitAsync();
@@ -535,7 +545,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                 var list = ReadJson<List<WalletAccount>>("wallet_accounts.json");
                 var accounts = list.ToDictionary(a => a.PublicKey);
                 var ledger = ReadJson<List<WalletLedgerEntry>>("wallet_ledger.json");
-                var err = Book(legs, accounts, a => list.Add(a), allowNegativeFrom, refId, e => ledger.Add(e));
+                var err = Book(legs, accounts, a => list.Add(a), allowNegativeFrom, refId, e => ledger.Add(e), authJson, NeedsOwnerSignature);
                 if (err != null) return (false, err);
                 WriteJson("wallet_accounts.json", list);
                 WriteJson("wallet_ledger.json", ledger);
@@ -595,7 +605,9 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             Action<WalletAccount> addAccount,
             bool allowNegativeFrom,
             string? refId,
-            Action<WalletLedgerEntry> addEntry)
+            Action<WalletLedgerEntry> addEntry,
+            string? authJson = null,
+            Func<string?, bool>? needsOwner = null)
         {
             WalletAccount Get(string key)
             {
@@ -637,13 +649,22 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                     Kind = leg.Kind.Length > 32 ? leg.Kind[..32] : leg.Kind,
                     RefId = refId is { Length: > 64 } ? refId[..64] : refId,
                     Memo = leg.Memo is { Length: > 512 } ? leg.Memo[..512] : leg.Memo,
-                    CreatedAt = now
+                    CreatedAt = now,
+                    Auth = needsOwner?.Invoke(leg.From) == true ? authJson : null
                 });
             }
             return null;
         }
 
         private static string Norm(string pk) => (pk ?? "").Trim();
+
+        /// <summary>
+        /// Does taking D from this account need its owner's signature? Yes for users and for a node's bond
+        /// (bond:&lt;pk&gt; belongs to pk); no for system accounts (treasury, pools, escrows) and the issuance account.
+        /// </summary>
+        public bool NeedsOwnerSignature(string? account) =>
+            !string.IsNullOrEmpty(account) && account != TreasuryKey &&
+            (!EconAccounts.IsSystem(account) || account.StartsWith("bond:", StringComparison.Ordinal));
 
         public async Task<List<(string Account, decimal Was, decimal Now)>> RepairBalancesFromLedgerAsync()
         {

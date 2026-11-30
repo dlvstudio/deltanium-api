@@ -48,8 +48,16 @@ namespace DeltaniumApi.Controllers
             var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
             if (!ok) return Unauthorized(err);
 
-            var tx = System.Text.Json.JsonSerializer.Deserialize<BlockchainTransaction>(body,
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            BlockchainTransaction? tx;
+            try
+            {
+                tx = System.Text.Json.JsonSerializer.Deserialize<BlockchainTransaction>(body,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (System.Text.Json.JsonException ex)
+            {
+                return BadRequest($"Invalid transaction: {ex.Message} (fee is a whole number of D)");
+            }
             if (tx == null) return BadRequest("Transaction body is required");
             if (string.IsNullOrWhiteSpace(tx.Type)) return BadRequest("Type is required");
             if (string.IsNullOrWhiteSpace(tx.From)) return BadRequest("From is required");
@@ -78,7 +86,20 @@ namespace DeltaniumApi.Controllers
                 tx.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
             // TOKENOMICS_V2 §5: the sender pays the tx fee (no sponsored txs; TopUp is refused here, Central issues it).
-            var fee = await _econ.ChargeTxFeeAsync(tx.Type, tx.From, tx.Id);
+            // The fee is taken with the sender's signature: the signed body names the tx id and the fee they agree to.
+            decimal? signedFee = null;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                foreach (var p in doc.RootElement.EnumerateObject())
+                    if (string.Equals(p.Name, "fee", StringComparison.OrdinalIgnoreCase) &&
+                        decimal.TryParse(p.Value.ValueKind == System.Text.Json.JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText(),
+                            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f))
+                        signedFee = f;
+            }
+            catch (System.Text.Json.JsonException) { }
+            var idSigned = !string.IsNullOrEmpty(tx.Id) && body.Contains($"\"{tx.Id}\"", StringComparison.Ordinal);
+            var fee = await _econ.ChargeTxFeeAsync(tx.Type, tx.From, tx.Id, signedFee, SignedRequest.Of(Request, body), idSigned);
             if (!fee.Ok) return StatusCode(fee.Status, new { error = fee.Error, fee = fee.Fee });
             tx.Fee = (long)Math.Ceiling(fee.Fee);
 

@@ -30,7 +30,7 @@ namespace DeltaniumApi.Controllers
         }
 
         public class PlanRequest { public decimal PricePerMonthD { get; set; } }
-        public class SubscribeRequest { public string CreatorPublicKey { get; set; } = ""; public int Months { get; set; } = 1; }
+        public class SubscribeRequest { public string CreatorPublicKey { get; set; } = ""; public int Months { get; set; } = 1; public decimal? Amount { get; set; } }
         public class TipRequest { public string ToPublicKey { get; set; } = ""; public decimal Amount { get; set; } public string? PostId { get; set; } }
 
         private async Task<(bool Ok, string? Pk, string Body, IActionResult? Fail)> AuthAsync()
@@ -73,7 +73,7 @@ namespace DeltaniumApi.Controllers
             if (!a.Ok) return a.Fail!;
             var req = JsonSerializer.Deserialize<SubscribeRequest>(a.Body, JsonOpts);
             if (req == null || string.IsNullOrWhiteSpace(req.CreatorPublicKey)) return BadRequest("creatorPublicKey required");
-            var (ok, status, err, sub) = await _econ.SubscribeAsync(a.Pk!, req.CreatorPublicKey, req.Months);
+            var (ok, status, err, sub) = await _econ.SubscribeAsync(a.Pk!, req.CreatorPublicKey, req.Months, req.Amount, DeltaniumApi.Models.SignedRequest.Of(Request, a.Body));
             if (!ok) return StatusCode(status, err);
             return Ok(new { subscription = sub, balance = await _wallet.GetBalanceAsync(a.Pk!) });
         }
@@ -113,7 +113,7 @@ namespace DeltaniumApi.Controllers
             if (req == null || string.IsNullOrWhiteSpace(req.ToPublicKey) || req.Amount <= 0)
                 return BadRequest("toPublicKey and positive amount required");
             var ledgerRef = "tip-" + System.Guid.NewGuid().ToString("N");
-            var (ok, status, err) = await _econ.TipAsync(a.Pk!, req.ToPublicKey, req.Amount, req.PostId, ledgerRef);
+            var (ok, status, err) = await _econ.TipAsync(a.Pk!, req.ToPublicKey, req.Amount, req.PostId, ledgerRef, DeltaniumApi.Models.SignedRequest.Of(Request, a.Body));
             if (!ok) return StatusCode(status, err);
 
             // §11 phase B: mirror the tip on chain as a Donate carrying the user's signed request.

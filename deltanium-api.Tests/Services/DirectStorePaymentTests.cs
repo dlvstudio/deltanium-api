@@ -36,7 +36,7 @@ namespace deltanium_api.Tests.Services
             _wallet = new WalletService(config);
             _econ = new EconomicsService(_wallet, new EconDocStore(config), _storage.Object, config);
             await _wallet.EnsureReadyAsync();
-            await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, Alice, 10m, "test") }, null);
+            await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, Alice, 10m, "test") }, null, auth: TestAuth.Signed);
         }
 
         public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
@@ -58,9 +58,9 @@ namespace deltanium_api.Tests.Services
             const long size = 2_060;
             (await _econ.MonthPriceAsync(Alice, "post", size, 2)).Should().Be(0.1m); // first month: the opening minimum
 
-            (await _econ.PayStoreMonthAsync(Alice, "post", "c-a", StoreA, 0.05m, 1, 2)).Ok.Should().BeTrue();
-            (await _econ.PayStoreMonthAsync(Alice, "post", "c-b", StoreB, 0.05m, 1, 2)).Ok.Should().BeTrue();
-            (await _econ.PayStoreMonthAsync(Alice, "post", "c-a", StoreA, 0.05m, 1, 2)).Ok.Should().BeTrue(); // same contract: once
+            (await _econ.PayStoreMonthAsync(Alice, "post", "c-a", StoreA, 0.05m, 1, 2, auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _econ.PayStoreMonthAsync(Alice, "post", "c-b", StoreB, 0.05m, 1, 2, auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _econ.PayStoreMonthAsync(Alice, "post", "c-a", StoreA, 0.05m, 1, 2, auth: TestAuth.Signed)).Ok.Should().BeTrue(); // same contract: once
 
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(9.9m);
             (await _wallet.GetBalanceAsync(StoreA)).Should().Be(0.03995m);        // 79.9%, no escrow in between
@@ -75,14 +75,14 @@ namespace deltanium_api.Tests.Services
         public async Task A_month_the_owner_cannot_cover_is_refused()
         {
             await Build();
-            var r = await _econ.PayStoreMonthAsync(Alice, "big", "c-big", StoreA, 50m, 1, 2);
+            var r = await _econ.PayStoreMonthAsync(Alice, "big", "c-big", StoreA, 50m, 1, 2, auth: TestAuth.Signed);
             r.Ok.Should().BeFalse();
             r.Status.Should().Be(402);
             (await _econ.GetStorePaymentAsync("c-big")).Should().BeNull();
         }
 
         [Fact]
-        public async Task Bandwidth_of_a_directly_paid_item_is_billed_to_its_owner()
+        public async Task Reading_a_directly_paid_item_is_free()
         {
             await Build();
             _storage.Setup(s => s.GetStoredFilesAsync()).ReturnsAsync(new List<StoredFile>
@@ -92,9 +92,8 @@ namespace deltanium_api.Tests.Services
             await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, Alice, 1000m, "test") }, null);
             var before = await _wallet.GetBalanceAsync(Alice);
             await _econ.RecordEgressAsync("sa", StoreA, "img", 1024L * 1024 * 1024, DateTime.UtcNow);
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(before - 300m);
-            await _econ.RecordEgressAsync("sb", StoreB, "img", 1024, DateTime.UtcNow); // not a Store holding it
-            (await _wallet.GetBalanceAsync(StoreB)).Should().Be(0m);
+            (await _wallet.GetBalanceAsync(Alice)).Should().Be(before); // reads are free: nothing taken without a signature
+            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(0m);
         }
     }
 }

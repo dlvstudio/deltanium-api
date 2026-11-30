@@ -68,7 +68,7 @@ namespace deltanium_api.Tests.Services
         }
 
         private async Task Fund(string account, decimal amount) =>
-            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null)).Ok.Should().BeTrue();
+            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null, auth: TestAuth.Signed)).Ok.Should().BeTrue();
 
         // ---------- Merkle proofs ----------
 
@@ -98,7 +98,7 @@ namespace deltanium_api.Tests.Services
             p.Leaf.Should().Be(EconomicsService.BalanceLeafOf(Alice, 5000));
             EconomicsService.RootFromPath(p.Leaf, p.Path).Should().Be(a1.BalancesRoot);
 
-            (await _wallet.TransferAsync(Alice, Bob, 1200)).Ok.Should().BeTrue();
+            (await _wallet.TransferAsync(Alice, Bob, 1200, auth: TestAuth.Signed)).Ok.Should().BeTrue();
             var a2 = await _econ.CreateAnchorAsync("blk");
             var p2 = (await _econ.GetBalanceProofAsync(a2.Seq, Bob))!;
             p2.Balance.Should().Be(1270);
@@ -116,10 +116,10 @@ namespace deltanium_api.Tests.Services
         {
             // A 0 D ledger row is refused by the Blockers' LedgerRows check, which would stall the chain's replay.
             await Fund(Alice, 10);
-            var dust = await _wallet.TransferAsync(Alice, Bob, 0.00000000001m);
+            var dust = await _wallet.TransferAsync(Alice, Bob, 0.00000000001m, auth: TestAuth.Signed);
             dust.Ok.Should().BeFalse();
             dust.Error.Should().Contain("smallest unit");
-            (await _wallet.TransferAsync(Alice, Bob, 0.00000000016m)).Ok.Should().BeTrue();   // rounds to 2e-10
+            (await _wallet.TransferAsync(Alice, Bob, 0.00000000016m, auth: TestAuth.Signed)).Ok.Should().BeTrue();   // rounds to 2e-10
             (await _wallet.GetBalanceAsync(Bob)).Should().Be(0.0000000002m);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(9.9999999998m);
         }
@@ -128,7 +128,7 @@ namespace deltanium_api.Tests.Services
         public async Task Balance_repair_sets_live_balances_back_to_the_ledger_replay()
         {
             await Fund(Alice, 300);
-            (await _wallet.TransferAsync(Alice, Bob, 100)).Ok.Should().BeTrue();
+            (await _wallet.TransferAsync(Alice, Bob, 100, auth: TestAuth.Signed)).Ok.Should().BeTrue();
             // Simulate a lost update: Bob's live balance no longer equals his ledger rows.
             var file = Directory.GetFiles(_dir, "wallet_accounts.json", SearchOption.AllDirectories).Single();
             File.WriteAllText(file, File.ReadAllText(file).Replace("100.0", "90.0"));
@@ -145,7 +145,7 @@ namespace deltanium_api.Tests.Services
         public async Task Balances_root_equals_replay_of_published_entries()
         {
             await Fund(Alice, 300);
-            (await _wallet.TransferAsync(Alice, Bob, 100)).Ok.Should().BeTrue();
+            (await _wallet.TransferAsync(Alice, Bob, 100, auth: TestAuth.Signed)).Ok.Should().BeTrue();
             var a1 = await _econ.CreateAnchorAsync(null);
             await Fund(Bob, 5);
             var a2 = await _econ.CreateAnchorAsync(null);
@@ -197,7 +197,7 @@ namespace deltanium_api.Tests.Services
                 new() { BlockId = "b0", Sha256 = FakeStores.Hash("b0"), BlockIndex = 0 },
                 new() { BlockId = "b1", Sha256 = FakeStores.Hash("b1"), BlockIndex = 1 },
             };
-            var (ok, _, err, e, _) = await _econ.OpenStorageEscrowAsync(Alice, fileId, 1000, nodeIds.ToList(), 12, "TimeFixed", blocks);
+            var (ok, _, err, e, _) = await _econ.OpenStorageEscrowAsync(Alice, fileId, 1000, nodeIds.ToList(), 12, "TimeFixed", blocks, auth: TestAuth.Signed);
             ok.Should().BeTrue(err);
             return e!;
         }
@@ -353,7 +353,7 @@ namespace deltanium_api.Tests.Services
                 new() { BlockId = "b0", Sha256 = FakeStores.Hash("b0"), BlockIndex = 0 },
                 new() { BlockId = "b1", Sha256 = FakeStores.Hash("b1"), BlockIndex = 1 },
             };
-            var (ok, _, err, e, quote) = await _econ.OpenStorageEscrowAsync(Alice, "r2", 1000, new List<string> { "sa" }, 12, "TimeFixed", blocks, replicas: 2);
+            var (ok, _, err, e, quote) = await _econ.OpenStorageEscrowAsync(Alice, "r2", 1000, new List<string> { "sa" }, 12, "TimeFixed", blocks, replicas: 2, auth: TestAuth.Signed);
             ok.Should().BeTrue(err);
             e!.TargetReplicas.Should().Be(2);
             quote!.Replicas.Should().Be(2);
@@ -372,7 +372,7 @@ namespace deltanium_api.Tests.Services
         [Fact]
         public async Task Requested_replicas_are_capped_by_max_and_by_existing_stores()
         {
-            var (_, _, _, e, _) = await _econ.OpenStorageEscrowAsync(Alice, "r9", 1000, new List<string> { "sa" }, 12, "TimeFixed", null, replicas: 9);
+            var (_, _, _, e, _) = await _econ.OpenStorageEscrowAsync(Alice, "r9", 1000, new List<string> { "sa" }, 12, "TimeFixed", null, replicas: 9, auth: TestAuth.Signed);
             e!.TargetReplicas.Should().Be(3); // 3 Stores exist, MaxReplicas defaults to 3
         }
 

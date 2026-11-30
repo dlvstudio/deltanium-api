@@ -48,5 +48,23 @@ namespace deltanium_api.Tests.Services
             LedgerRowsNetworkTx.Parts(new List<WalletLedgerEntry>()).Should().Equal("[]");
             LedgerRowsNetworkTx.TxId(7, 2).Should().Be("lr-000000000007-0002");
         }
+
+        [Fact]
+        public void A_users_signed_request_travels_with_their_debit_and_leaves_the_leaf_alone()
+        {
+            var signed = new SignedRequest("POST", "/api/tip", "1796000000", "{\"toPublicKey\":\"bob\",\"amount\":5}", "sig==");
+            var e = E(3, from: "alice");
+            var leafBefore = EconomicsService.LedgerLeaf(e);
+            e.Auth = signed.ToJson();
+            EconomicsService.LedgerLeaf(e).Should().Be(leafBefore);
+
+            using var doc = JsonDocument.Parse(LedgerRowsNetworkTx.Parts(new[] { e, E(4) }).Single());
+            var rows = doc.RootElement.EnumerateArray().ToList();
+            var auth = rows[0].GetProperty("auth");
+            auth.GetProperty("path").GetString().Should().Be("/api/tip");
+            auth.GetProperty("body").GetString().Should().Be(signed.Body);
+            auth.GetProperty("signature").GetString().Should().Be("sig==");
+            rows[1].TryGetProperty("auth", out _).Should().BeFalse(); // a system account's row carries none
+        }
     }
 }

@@ -203,7 +203,7 @@ namespace DeltaniumApi.Controllers
             foreach (var (node, c) in unpaid)
             {
                 var r = await _econ.PayStoreMonthAsync(callerPk!, req.FileId, c.ContractId, node.PublicKey, c.TotalFee,
-                    c.StartDateUnix, c.EndDateUnix!.Value);
+                    c.StartDateUnix, c.EndDateUnix!.Value, SignedRequest.Of(Request, body));
                 if (!r.Ok) return StatusCode(r.Status, new { error = r.Error, paid });
                 paid += c.TotalFee;
             }
@@ -286,8 +286,12 @@ namespace DeltaniumApi.Controllers
                 StoredAt = DateTime.UtcNow
             }).ToList();
 
-            // v2 §6/§10: fund the storage escrow (free tier → network fund) before indexing placements.
+            // Escrows are the former storage payment. New items are paid month by month straight to the Stores
+            // (POST /api/storedfile/pay, with the owner's signed contracts); an escrow would take the owner's D under a
+            // request the Blockers cannot match to a payment, so none is opened any more.
             await _wallet.EnsureReadyAsync();
+            if (_wallet.EnforceFees)
+                return StatusCode(410, new { error = "Storage is paid month by month straight to the Stores: POST /api/storedfile/pay" });
             var (paid, status, payErr, escrow, quote) = await _econ.OpenStorageEscrowAsync(
                 callerPk!, req.FileId, req.FileSize, validIds, req.Months, req.ContractType, req.Blocks,
                 social: string.Equals(req.Kind, "social", StringComparison.OrdinalIgnoreCase), replicas: req.Replicas);

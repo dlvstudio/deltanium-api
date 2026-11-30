@@ -20,6 +20,35 @@ namespace DeltaniumApi.Models
         public string? RefId { get; set; }
         public string? Memo { get; set; }
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        /// <summary>
+        /// JSON of the owner's signed request (<see cref="SignedRequest"/>) on a row that takes D out of a user's
+        /// account; published with the row so a Blocker can check the owner agreed. Not part of the row's leaf.
+        /// </summary>
+        public string? Auth { get; set; }
+    }
+
+    /// <summary>
+    /// A user's own signed HTTP request (X-Timestamp, X-Signature over METHOD + PATH + TIMESTAMP + sha256hex(BODY),
+    /// network-scoped). It is the user's consent to what the body names; every debit of their D carries it.
+    /// </summary>
+    public sealed record SignedRequest(string Method, string Path, string Timestamp, string Body, string Signature)
+    {
+        public string ToJson() => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["method"] = Method, ["path"] = Path, ["timestamp"] = Timestamp, ["body"] = Body, ["signature"] = Signature
+        });
+
+        public static SignedRequest? FromJson(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            var d = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            return d == null ? null : new SignedRequest(d.GetValueOrDefault("method", ""), d.GetValueOrDefault("path", ""),
+                d.GetValueOrDefault("timestamp", ""), d.GetValueOrDefault("body", ""), d.GetValueOrDefault("signature", ""));
+        }
+
+        /// <summary>The request being served, as the user signed it (path with query, raw body).</summary>
+        public static SignedRequest Of(Microsoft.AspNetCore.Http.HttpRequest r, string body) =>
+            new(r.Method, $"{r.Path}{r.QueryString}", r.Headers["X-Timestamp"].ToString(), body, r.Headers["X-Signature"].ToString());
     }
 
     public class TopUpOrder

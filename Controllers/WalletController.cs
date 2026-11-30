@@ -183,7 +183,7 @@ namespace DeltaniumApi.Controllers
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null || req.Amount <= 0) return BadRequest("amount required");
-            var (ok, status, err, r) = await _econ.RequestRedemptionAsync(a.Pk!, req.Amount);
+            var (ok, status, err, r) = await _econ.RequestRedemptionAsync(a.Pk!, req.Amount, SignedRequest.Of(Request, a.Body));
             if (!ok) return StatusCode(status, err);
             return Ok(r);
         }
@@ -221,7 +221,7 @@ namespace DeltaniumApi.Controllers
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null || req.Amount <= 0) return BadRequest("amount required");
-            var (ok, err) = await _econ.DepositBondAsync(a.Pk!, req.Amount);
+            var (ok, err) = await _econ.DepositBondAsync(a.Pk!, req.Amount, SignedRequest.Of(Request, a.Body));
             if (!ok) return BadRequest(err);
             var node = await _econ.FindNodeAsync(a.Pk!);
             return Ok(new { bond = await _econ.GetBondAsync(node!.Value.PublicKey) });
@@ -234,7 +234,7 @@ namespace DeltaniumApi.Controllers
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null) return BadRequest("amount required");
-            var (ok, err, wd) = await _econ.RequestBondWithdrawalAsync(a.Pk!, req.Amount);
+            var (ok, err, wd) = await _econ.RequestBondWithdrawalAsync(a.Pk!, req.Amount, SignedRequest.Of(Request, a.Body));
             if (!ok) return BadRequest(err);
             return Ok(wd);
         }
@@ -436,7 +436,7 @@ namespace DeltaniumApi.Controllers
 
             await _wallet.EnsureReadyAsync();
             var refId = Guid.NewGuid().ToString("N");
-            var result = await _wallet.TransferAsync(pk!, req.ToPublicKey, req.Amount, req.Memo, refId);
+            var result = await _wallet.TransferAsync(pk!, req.ToPublicKey, req.Amount, req.Memo, refId, SignedRequest.Of(Request, body));
             if (!result.Ok) return BadRequest(result.Error);
 
             var network = await MirrorValueTxAsync("Transfer", refId, pk!, req.ToPublicKey, req.Amount, body);
