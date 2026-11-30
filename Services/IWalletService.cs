@@ -57,6 +57,8 @@ namespace DeltaniumApi.Services
         public decimal Node { get; set; }
         public decimal Fund { get; set; }
         public decimal Ops { get; set; }
+        /// <summary>To the Blocker fee pool (paid to the Blocker granted the next block slot).</summary>
+        public decimal Blocker { get; set; }
     }
 
     public class EconomicsSnapshot

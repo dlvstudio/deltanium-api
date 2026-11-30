@@ -115,12 +115,13 @@ namespace deltanium_api.Tests.Services
         // ---------- §5 fee split ----------
 
         [Fact]
-        public async Task SettleFee_splits_storage_80_10_10_atomically()
+        public async Task SettleFee_splits_storage_79_9_to_Stores_10_10_and_0_1_to_Blockers_atomically()
         {
             await Fund(Alice, 1_000m);
             (await _wallet.SettleFeeAsync(Alice, 1_000m, FeeTypes.Storage, new[] { (StoreA, 1m), (StoreB, 1m) }, "ref", "test")).Ok.Should().BeTrue();
-            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(400m);
-            (await _wallet.GetBalanceAsync(StoreB)).Should().Be(400m);
+            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(399.5m);
+            (await _wallet.GetBalanceAsync(StoreB)).Should().Be(399.5m);
+            (await _wallet.GetBalanceAsync(EconAccounts.BlockerFeePool)).Should().Be(1m);   // 0.1%
             (await _wallet.GetBalanceAsync(EconAccounts.NetworkFund)).Should().Be(100m);
             (await _wallet.GetBalanceAsync(EconAccounts.ProtocolOps)).Should().Be(100m);
             (await _wallet.GetBalanceAsync(Alice)).Should().Be(0m);
@@ -328,7 +329,7 @@ namespace deltanium_api.Tests.Services
 
             (await _econ.SettleDueAsync(e.StartAt.AddMonths(1).AddMinutes(1))).Should().Be(1);
 
-            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(640m); // 800 × 80%
+            (await _wallet.GetBalanceAsync(StoreA)).Should().Be(639.2m); // 800 × 79.9%
             (await _wallet.GetBalanceAsync(StoreB)).Should().Be(0m);
             (await _econ.GetBondAsync(StoreB)).Should().Be(90_000m); // 10% slashed
             var after = await _econ.GetEscrowAsync("f2");
@@ -459,8 +460,7 @@ namespace deltanium_api.Tests.Services
             var row = (await _wallet.GetLedgerAsync(EconAccounts.Escrow("a"), 200)).Single(l => l.Kind == "term:active");
             row.Amount.Should().Be(0m);
             row.FromPublicKey.Should().BeNull();
-            (await _econ.RecordTermRowsAsync()).Should().Be(1); // first sweep: backfill books every escrow once
-            (await _econ.RecordTermRowsAsync()).Should().Be(0); // then only changes
+            (await _econ.RecordTermRowsAsync()).Should().Be(0); // booked with the payment: the sweep has nothing to add
 
             await _econ.SettleDueAsync(start.AddMonths(1).AddMinutes(1)); // 0.1229 D left: renewal fails
             (await TermRows()).Last().Status.Should().Be("grace");
@@ -474,7 +474,7 @@ namespace deltanium_api.Tests.Services
         }
 
         [Fact]
-        public async Task Two_processes_backfilling_at_once_book_each_term_once()
+        public async Task Two_processes_sweeping_at_once_book_each_term_once()
         {
             await MonthlyPricing();
             await Fund(Alice, 10m);
@@ -489,7 +489,7 @@ namespace deltanium_api.Tests.Services
             var other = new EconomicsService(_wallet, new EconDocStore(config), _storage.Object, config);
             await Task.WhenAll(_econ.RecordTermRowsAsync(), other.RecordTermRowsAsync());
             await Task.WhenAll(_econ.RecordTermRowsAsync(), other.RecordTermRowsAsync());
-            (await TermRows()).Should().HaveCount(2); // booked at registration, then once by the backfill
+            (await TermRows()).Should().HaveCount(1); // booked at registration; the sweeps add nothing
         }
 
         [Fact]

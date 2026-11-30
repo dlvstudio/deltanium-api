@@ -65,11 +65,21 @@ namespace DeltaniumApi.Services
         /// <summary>(service node share, network fund share, protocol ops share) in percent.</summary>
         public (decimal Node, decimal Fund, decimal Ops) FeeSplit(string feeType) => feeType switch
         {
-            FeeTypes.Storage => (Dec("Economics:FeeSplit:Storage:Node", 80m), Dec("Economics:FeeSplit:Storage:Fund", 10m), Dec("Economics:FeeSplit:Storage:Ops", 10m)),
+            FeeTypes.Storage => (Dec("Economics:FeeSplit:Storage:Node", 79.9m), Dec("Economics:FeeSplit:Storage:Fund", 10m), Dec("Economics:FeeSplit:Storage:Ops", 10m)),
             FeeTypes.Bandwidth => (Dec("Economics:FeeSplit:Bandwidth:Node", 85m), Dec("Economics:FeeSplit:Bandwidth:Fund", 5m), Dec("Economics:FeeSplit:Bandwidth:Ops", 10m)),
             FeeTypes.Tx => (Dec("Economics:FeeSplit:Tx:Node", 80m), Dec("Economics:FeeSplit:Tx:Fund", 10m), Dec("Economics:FeeSplit:Tx:Ops", 10m)),
             FeeTypes.Creator => (Dec("Economics:FeeSplit:Creator:Node", 90m), Dec("Economics:FeeSplit:Creator:Fund", 3m), Dec("Economics:FeeSplit:Creator:Ops", 7m)),
             _ => (0m, 50m, 50m)
+        };
+
+        /// <summary>
+        /// Share for the Blockers, in percent: it goes to the Blocker fee pool, paid out to the Blocker granted the
+        /// next block slot. Storage only (0.1%, taken from the Store's share); none on the other fee types.
+        /// </summary>
+        public decimal BlockerShare(string feeType) => feeType switch
+        {
+            FeeTypes.Storage => Dec("Economics:FeeSplit:Storage:Blocker", 0.1m),
+            _ => Dec($"Economics:FeeSplit:{char.ToUpperInvariant(feeType[0])}{feeType[1..]}:Blocker", 0m),
         };
 
         private decimal Dec(string key, decimal fallback) =>
@@ -181,7 +191,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                 MinTopUpVnd = MinTopUpVnd,
                 EnforceFees = EnforceFees,
                 FeeSplits = new[] { FeeTypes.Storage, FeeTypes.Bandwidth, FeeTypes.Tx, FeeTypes.Creator }
-                    .ToDictionary(t => t, t => { var s = FeeSplit(t); return new FeeSplitInfo { Node = s.Node, Fund = s.Fund, Ops = s.Ops }; }),
+                    .ToDictionary(t => t, t => { var s = FeeSplit(t); return new FeeSplitInfo { Node = s.Node, Fund = s.Fund, Ops = s.Ops, Blocker = BlockerShare(t) }; }),
                 Notes = "See TOKENOMICS_V2.md — 1 D = 1 VND (base unit), 1 DLT = 1,000,000 D. " +
                         "Top-ups buy D from issuance and are backed 1:1 by the reserve; register grant is 0."
             };
@@ -301,12 +311,14 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             IReadOnlyCollection<(string Account, decimal Weight)> serviceRecipients, string? memo)
         {
             var (nodePct, fundPct, opsPct) = FeeSplit(feeType);
-            var total = nodePct + fundPct + opsPct;
-            if (total <= 0) { nodePct = 0; fundPct = 50; opsPct = 50; total = 100; }
+            var blockerPct = Math.Max(0m, BlockerShare(feeType));
+            var total = nodePct + fundPct + opsPct + blockerPct;
+            if (total <= 0) { nodePct = 0; fundPct = 50; opsPct = 50; blockerPct = 0; total = 100; }
 
             var nodeAmount = Math.Round(amount * nodePct / total, 10);
             var opsAmount = Math.Round(amount * opsPct / total, 10);
-            var fundAmount = amount - nodeAmount - opsAmount; // absorbs rounding
+            var blockerAmount = Math.Round(amount * blockerPct / total, 10);
+            var fundAmount = amount - nodeAmount - opsAmount - blockerAmount; // absorbs rounding
 
             var moves = new List<LedgerMove>();
             var kind = "fee:" + feeType;
@@ -333,6 +345,7 @@ CREATE TABLE IF NOT EXISTS topup_orders (
             }
             if (fundAmount > 0) moves.Add(new LedgerMove(payer, EconAccounts.NetworkFund, fundAmount, kind, memo));
             if (opsAmount > 0) moves.Add(new LedgerMove(payer, EconAccounts.ProtocolOps, opsAmount, kind, memo));
+            if (blockerAmount > 0) moves.Add(new LedgerMove(payer, EconAccounts.BlockerFeePool, blockerAmount, kind, memo));
             return moves.Where(m => m.Amount > 0 && m.From != m.To).ToList();
         }
 

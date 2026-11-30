@@ -25,6 +25,21 @@ namespace DeltaniumApi.Controllers
             public List<StoredFile> Files { get; set; }
         }
 
+        public class PayStoresRequest
+        {
+            public string FileId { get; set; } = "";
+            public long FileSize { get; set; }
+            public string? FileHash { get; set; }
+            /// <summary>One contract per Store holding the item, as each Store returned it after signing.</summary>
+            public List<PayPlacement> Placements { get; set; } = new();
+        }
+
+        public class PayPlacement
+        {
+            public string StoreNodeId { get; set; } = "";
+            public SignedStoreContract Contract { get; set; } = new();
+        }
+
         public class RegisterReplicaRequest
         {
             public string FileId { get; set; } = "";
@@ -116,6 +131,112 @@ namespace DeltaniumApi.Controllers
 
             await _storageService.SaveStoredFileAsync(file);
             return file;
+        }
+
+        /// <summary>
+        /// Pay a month of an item straight to each Store that is to hold it (no escrow, no automatic renewal). The App
+        /// sends, per Store, the monthly contract that Store proposed, signed by the App (the Store signs last). Central
+        /// checks each contract (its hash, the owner's signature, the Store's key, one item, one month) and that the fees
+        /// add up to the month's price, moves the D from the owner to each Store (with the storage fee split, refId =
+        /// contractId), and returns its own signature over each contract hash: "fee right, paid". The Store signs only
+        /// with that, and the Blocker accepts the StorageOperation only with all three signatures. The first payment of
+        /// an item also indexes where it is stored. The same call renews, with next month's contracts.
+        /// </summary>
+        [HttpPost("pay")]
+        public async Task<ActionResult> PayStores()
+        {
+            Request.EnableBuffering();
+            using var reader = new StreamReader(Request.Body);
+            var body = await reader.ReadToEndAsync();
+            Request.Body.Position = 0;
+
+            var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body);
+            if (!ok) return Unauthorized(err);
+            var req = System.Text.Json.JsonSerializer.Deserialize<PayStoresRequest>(body,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (req == null || string.IsNullOrWhiteSpace(req.FileId) || req.FileSize <= 0 || req.Placements.Count == 0)
+                return BadRequest("fileId, fileSize and placements required");
+            if (req.Placements.Select(p => p.StoreNodeId).Distinct().Count() != req.Placements.Count)
+                return BadRequest("One contract per Store");
+
+            var nodes = await _storageService.GetNodesAsync();
+            var checkedPlacements = new List<(StoreNode Node, SignedStoreContract C)>();
+            foreach (var p in req.Placements)
+            {
+                var node = nodes.FirstOrDefault(n => n.Id == p.StoreNodeId);
+                var c = p.Contract;
+                if (node == null) return BadRequest($"Unknown store node {p.StoreNodeId}");
+                if (!PubKeysMatch(c.StorageNodePublicKey, node.PublicKey))
+                    return BadRequest($"Contract {c.ContractId} is not with store node {p.StoreNodeId}");
+                if (!PubKeysMatch(c.AppPublicKey, callerPk!)) return StatusCode(403, $"Contract {c.ContractId} is not yours");
+                if (!c.IsMonthly || !c.FileIds.Contains(req.FileId)) // the Store returns fileIds sorted
+                    return BadRequest($"Contract {c.ContractId} must cover this one item for one month (TimeFixed)");
+                if (c.EndDateUnix <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    return BadRequest($"Contract {c.ContractId} has already ended");
+                if (c.TotalFee < 0) return BadRequest($"Contract {c.ContractId} has no fee");
+                if (!c.HashMatchesContent()) return BadRequest($"Contract {c.ContractId}: hash does not match its content");
+                if (!_keyService.VerifySignature(SignatureAuthHelper.NormalizePubKey(c.AppPublicKey), c.ContractHash, c.AppSignature))
+                    return BadRequest($"Contract {c.ContractId}: owner signature invalid");
+                checkedPlacements.Add((node, c));
+            }
+
+            await _wallet.EnsureReadyAsync();
+            // Two payments for the same item at once (a double click) would both pass the "already paid" check.
+            await using var held = await HttpContext.RequestServices.GetRequiredService<IJobLock>().TryAcquireAsync("pay:" + req.FileId);
+            if (held == null) return StatusCode(409, "A payment for this item is in progress");
+
+            var unpaid = new List<(StoreNode Node, SignedStoreContract C)>();
+            foreach (var p in checkedPlacements)
+                if (await _econ.GetStorePaymentAsync(p.C.ContractId) == null) unpaid.Add(p);
+            var first = !await _econ.HasDirectPaymentAsync(req.FileId);
+            if (unpaid.Count > 0)
+            {
+                var price = await _econ.MonthPriceAsync(callerPk!, req.FileId, req.FileSize, checkedPlacements.Count);
+                var total = unpaid.Sum(p => p.C.TotalFee);
+                if (unpaid.Count == checkedPlacements.Count && total != price)
+                    return BadRequest(new { error = $"The contracts' fees add up to {total} D; this month costs {price} D", price });
+                var balance = await _wallet.GetBalanceAsync(callerPk!);
+                if (_wallet.EnforceFees && balance < total)
+                    return StatusCode(402, new { error = $"This month costs {total} D and the balance is {balance} D", price = total, balance });
+            }
+            var paid = 0m;
+            foreach (var (node, c) in unpaid)
+            {
+                var r = await _econ.PayStoreMonthAsync(callerPk!, req.FileId, c.ContractId, node.PublicKey, c.TotalFee,
+                    c.StartDateUnix, c.EndDateUnix!.Value);
+                if (!r.Ok) return StatusCode(r.Status, new { error = r.Error, paid });
+                paid += c.TotalFee;
+            }
+
+            if (first)
+            {
+                var known = (await _storageService.GetStoredFilesAsync()).Where(f => f.FileId == req.FileId).Select(f => f.StoreNodeId).ToHashSet();
+                var rows = checkedPlacements.Where(p => !known.Contains(p.Node.Id)).Select(p => new StoredFile
+                {
+                    FileId = req.FileId,
+                    OwnerPublicKey = callerPk!,
+                    StoreNodeId = p.Node.Id,
+                    FileHash = req.FileHash ?? "",
+                    FileSize = req.FileSize,
+                    IsActive = true,
+                    StoredAt = DateTime.UtcNow
+                }).ToList();
+                if (rows.Count > 0) await _storageService.SaveStoredFilesBatchAsync(rows);
+            }
+            return Ok(new
+            {
+                fileId = req.FileId,
+                paid,
+                stores = checkedPlacements.Select(p => new
+                {
+                    storeNodeId = p.Node.Id,
+                    p.C.ContractId,
+                    fee = p.C.TotalFee,
+                    paidUntil = p.C.EndDateUnix,
+                    // Central's word that this contract's fee is right and paid: the Store signs only with it.
+                    centralSignature = _keyService.SignDecision(p.C.ContractHash),
+                }),
+            });
         }
 
         /// <summary>

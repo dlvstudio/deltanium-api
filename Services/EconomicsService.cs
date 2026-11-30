@@ -208,6 +208,63 @@ namespace DeltaniumApi.Services
             return stopped;
         }
 
+        // ---------------- direct monthly payments to Stores (no escrow) ----------------
+
+        private const string CStorePay = "storepay";
+
+        public class StorePayment
+        {
+            public string Id { get; set; } = "";          // contractId
+            public string FileId { get; set; } = "";
+            public string Owner { get; set; } = "";
+            public string StorePublicKey { get; set; } = "";
+            public decimal Fee { get; set; }
+            public long PeriodStartUnix { get; set; }
+            public long PeriodEndUnix { get; set; }
+            public DateTime PaidAt { get; set; }
+        }
+
+        /// <summary>True once any month of this item was paid directly (so the next payment is a renewal).</summary>
+        public async Task<bool> HasDirectPaymentAsync(string fileId) =>
+            (await _docs.ListAsync<StorePayment>(CStorePay, p => p.FileId == fileId)).Count > 0;
+
+        public async Task<StorePayment?> GetStorePaymentAsync(string contractId) => await _docs.GetAsync<StorePayment>(CStorePay, contractId);
+
+        /// <summary>
+        /// What a month of this item costs in total across <paramref name="stores"/> copies: the first month carries the
+        /// minimum contract fee (opening fee), later months the storage used (whole 0.0001 D).
+        /// </summary>
+        public async Task<decimal> MonthPriceAsync(string owner, string fileId, long sizeBytes, int stores)
+        {
+            if (!_wallet.EnforceFees) return 0m;
+            if (await HasDirectPaymentAsync(fileId)) return RenewalFeeFor(MonthlyStorageFee(sizeBytes, stores));
+            return (await QuoteAsync(owner, sizeBytes, stores, 1)).TotalFee;
+        }
+
+        /// <summary>
+        /// Books one month paid by the owner straight to the Store that signed the contract (no escrow): the Store's
+        /// share and the fund / ops shares of the storage fee split, all with refId = contractId, so the payment on
+        /// chain (LedgerRows) is matched to the contract on chain (the Store's StorageOperation). A contract is paid
+        /// once; paying it again returns the first payment.
+        /// </summary>
+        public async Task<(bool Ok, int Status, string Error)> PayStoreMonthAsync(string owner, string fileId, string contractId,
+            string storePublicKey, decimal fee, long periodStart, long periodEnd)
+        {
+            if (await GetStorePaymentAsync(contractId) != null) return (true, 200, "");
+            if (fee > 0)
+            {
+                var r = await _wallet.SettleFeeAsync(owner, fee, FeeTypes.Storage, new[] { (storePublicKey, 1m) }, contractId,
+                    $"Storage month for {fileId}");
+                if (!r.Ok) return (false, 402, $"Storage fee {fee} D not paid: {r.Error}");
+            }
+            await _docs.PutAsync(CStorePay, contractId, new StorePayment
+            {
+                Id = contractId, FileId = fileId, Owner = owner, StorePublicKey = storePublicKey, Fee = fee,
+                PeriodStartUnix = periodStart, PeriodEndUnix = periodEnd, PaidAt = DateTime.UtcNow
+            });
+            return (true, 200, "");
+        }
+
         // ---------------- on-chain storage terms (term:* ledger rows) ----------------
 
         /// <summary>Saves the escrow and, when what a Store must know changed, books its term row right away.</summary>
@@ -224,10 +281,10 @@ namespace DeltaniumApi.Services
         }
 
         /// <summary>Books a term:* row when the escrow's status or delete time changed since the last one.</summary>
-        private async Task<bool> RecordTermIfChangedAsync(StorageEscrow e, bool force = false)
+        private async Task<bool> RecordTermIfChangedAsync(StorageEscrow e)
         {
             var key = TermKey(e);
-            if (!force && e.LastTermKey == key) return false;
+            if (e.LastTermKey == key) return false;
             var t = TermFor(e);
             // The row id is derived from the item, the previous term and the new one: two processes booking the same
             // change (an IIS recycle overlapping a worker run) produce one row, a later real change a new one.
@@ -245,19 +302,15 @@ namespace DeltaniumApi.Services
         }
 
         /// <summary>
-        /// Hourly: books the term rows that are missing (a failed write, or a term that changed with time). The first
-        /// run books one for every escrow, so the ledger alone holds every item's term, including those published
-        /// before as StorageTerm txs. Returns how many rows were booked.
+        /// Hourly: books the term rows that are missing (a failed write, or a term that changed with time). Escrows from
+        /// before term rows carry an older key format, so each gets its row once this way; no separate backfill (a forced
+        /// one booked every item twice on the first run, right after settlement had booked them). Returns rows booked.
         /// </summary>
         public async Task<int> RecordTermRowsAsync()
         {
-            const string marker = "term-rows-backfill-v1";
-            var backfill = await _docs.GetAsync<OpsMarker>(COps, marker) == null;
             var booked = 0;
             foreach (var e in (await _docs.ListAsync<StorageEscrow>(CEscrow)).OrderBy(x => x.StartAt))
-                if (await RecordTermIfChangedAsync(e, force: backfill)) booked++;
-            if (backfill)
-                await _docs.PutAsync(COps, marker, new OpsMarker { Id = marker, DoneAt = DateTime.UtcNow, Summary = $"{booked} term rows booked" });
+                if (await RecordTermIfChangedAsync(e)) booked++;
             return booked;
         }
 
@@ -1111,9 +1164,22 @@ namespace DeltaniumApi.Services
         public async Task RecordEgressAsync(string nodeId, string nodePublicKey, string fileId, long bytes, DateTime now)
         {
             var e = await GetEscrowAsync(fileId);
-            if (e == null || !e.StoreNodeIds.Contains(nodeId)) return;
+            string owner;
+            long size;
+            if (e != null)
+            {
+                if (!e.StoreNodeIds.Contains(nodeId)) return;
+                owner = e.OwnerPublicKey; size = e.SizeBytes;
+            }
+            else
+            {
+                // Paid directly to the Stores (no escrow): the placement index says who owns it and where it is.
+                var placed = (await _storage.GetStoredFilesAsync()).FirstOrDefault(f => f.FileId == fileId && f.StoreNodeId == nodeId);
+                if (placed == null) return;
+                owner = placed.OwnerPublicKey; size = placed.FileSize;
+            }
             // Sanity cap on store-reported numbers (Stores are paid per byte; clamp obvious inflation).
-            bytes = (long)Math.Min(bytes, e.SizeBytes * MaxReportedReadsPerFile);
+            bytes = (long)Math.Min(bytes, size * MaxReportedReadsPerFile);
 
             var period = Epoch(now);
             var id = $"{period}|{fileId}";
@@ -1125,17 +1191,16 @@ namespace DeltaniumApi.Services
             if (over > 0)
             {
                 var cost = Math.Round(over / (1024m * 1024m * 1024m) * EgressPricePerGb, 10);
-                var cap = await _docs.GetAsync<EgressCap>(CEgressCap, e.OwnerPublicKey);
-                var spendId = $"{period}|{e.OwnerPublicKey}";
+                var cap = await _docs.GetAsync<EgressCap>(CEgressCap, owner);
+                var spendId = $"{period}|{owner}";
                 var spent = await _docs.GetAsync<EgressUsage>(CEgressSpend, spendId) ?? new EgressUsage { Id = spendId, Period = period };
                 if (cap != null && cap.MaxDPerMonth > 0 && spent.ChargedD + cost > cap.MaxDPerMonth)
                 {
-                    e.EgressCapped = true;
-                    await SaveEscrowAsync(e);
+                    if (e != null) { e.EgressCapped = true; await SaveEscrowAsync(e); }
                 }
                 else if (cost > 0)
                 {
-                    var r = await _wallet.SettleFeeAsync(e.OwnerPublicKey, cost, FeeTypes.Bandwidth,
+                    var r = await _wallet.SettleFeeAsync(owner, cost, FeeTypes.Bandwidth,
                         new[] { (nodePublicKey, 1m) }, fileId, $"Egress {over} B ({period})");
                     if (r.Ok) { usage.ChargedD += cost; spent.ChargedD += cost; }
                     else usage.UnpaidD += cost;
