@@ -17,6 +17,8 @@ namespace DeltaniumApi.Controllers
     public class BlockCreatorNodeController : ControllerBase
     {
         private readonly KeyService _keyService;
+        private readonly BlockSlotGate _slots;
+        private static readonly BlockSlotGate SharedSlots = new();
         private readonly IStorageService _storageService;
 
         public class NodeRegistrationRequest
@@ -78,8 +80,9 @@ namespace DeltaniumApi.Controllers
         private readonly IConfiguration? _config;
 
         public BlockCreatorNodeController(KeyService keyService, IStorageService storageService,
-            EconomicsService econ, IWalletService wallet, IConfiguration? config = null)
+            EconomicsService econ, IWalletService wallet, IConfiguration? config = null, BlockSlotGate? slots = null)
         {
+            _slots = slots ?? SharedSlots;
             _keyService = keyService;
             _storageService = storageService;
             _econ = econ;
@@ -203,6 +206,8 @@ namespace DeltaniumApi.Controllers
             var s = $"BLOCK_SLOT|{p.BlockerPubKey}|{p.IssuedAt}|{p.ExpiresAt}|{p.Nonce}|{p.Granted}";
             if (!string.IsNullOrEmpty(p.LedgerRoot))
                 s += $"|{p.LedgerAnchorSeq}|{p.LedgerRoot}|{p.BalancesRoot}";
+            if (!string.IsNullOrEmpty(p.PreviousId))
+                s += $"|at:{p.SlotHeight}:{p.PreviousId}";
             return s;
         }
 
@@ -234,8 +239,10 @@ namespace DeltaniumApi.Controllers
             if (nodes.Count == 0)
                 return BadRequest("No active blockers");
 
-            var selected = nodes[new Random().Next(nodes.Count)];
-            var isSelected = string.Equals(selected.PublicKey, request.BlockerPubKey, StringComparison.OrdinalIgnoreCase);
+            // Any active Block Creator may take the tx into its pool. (This was a coin flip per request: with two Block
+            // Creators both could lose it and the tx was lost.) Blocks stay single-writer through BlockSlotGate, and a
+            // Blocker drops a tx from its pool once a peer's block holds it, so a tx cannot land twice.
+            var isSelected = nodes.Any(n => string.Equals(n.PublicKey, request.BlockerPubKey, StringComparison.OrdinalIgnoreCase));
 
             var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var expiresAt = issuedAt + 60;
@@ -272,7 +279,16 @@ namespace DeltaniumApi.Controllers
         public class BlockSlotRequest
         {
             public string BlockerPubKey { get; set; } = string.Empty;
+            /// <summary>The Block Creator's chain tip, signed with its node key (with Timestamp): the slot is for the block after it.</summary>
+            public long? TipHeight { get; set; }
+            public string? TipId { get; set; }
+            public long Timestamp { get; set; }
+            public string? Signature { get; set; }
         }
+
+        /// <summary>What a Block Creator signs to ask for the slot after its tip (network-scoped).</summary>
+        public static string SlotRequestMessage(string publicKey, long tipHeight, string tipId, long timestamp) =>
+            $"BLOCK_SLOT_REQUEST|{publicKey.Trim()}|{tipHeight}|{tipId}|{timestamp}";
 
         public class BlockSlotPayload
         {
@@ -285,6 +301,9 @@ namespace DeltaniumApi.Controllers
             public long LedgerAnchorSeq { get; set; }
             public string LedgerRoot { get; set; } = string.Empty;
             public string BalancesRoot { get; set; } = string.Empty;
+            /// <summary>The block this slot is for: its height and the id of the block it extends (empty: not bound).</summary>
+            public long SlotHeight { get; set; }
+            public string PreviousId { get; set; } = string.Empty;
         }
 
         public class BlockSlotResponse
@@ -302,43 +321,57 @@ namespace DeltaniumApi.Controllers
                 return BadRequest("BlockerPubKey is required");
 
             var nodes = await _storageService.GetActiveBlockCreatorNodesAsync();
-            var granted = false;
-            await _wallet.EnsureReadyAsync();
-            // v2 §8: weighted by (bond + 1) × uptime; nodes under the minimum bond are skipped when bonds are enforced.
-            var selected = await _econ.PickBlockerAsync(nodes);
-            if (selected != null)
-                granted = string.Equals(selected.PublicKey, request.BlockerPubKey, StringComparison.OrdinalIgnoreCase);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-            var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var expiresAt = issuedAt + 120;
-            var nonce = Guid.NewGuid().ToString("N");
-            var payload = new BlockSlotPayload
+            // A signed tip binds the slot to the block after it; unsigned requests (older Block Creators) are not bound.
+            long? tipHeight = null;
+            string? tipId = null;
+            if (request.TipHeight != null && !string.IsNullOrWhiteSpace(request.TipId) && !string.IsNullOrWhiteSpace(request.Signature))
             {
-                BlockerPubKey = request.BlockerPubKey,
-                IssuedAt = issuedAt,
-                ExpiresAt = expiresAt,
-                Nonce = nonce,
-                Granted = granted
-            };
-            if (granted)
-            {
-                // v2 §11 phase A: anchor the wallet ledger into this block; §5: pay pending tx fees to this blocker.
-                var anchor = await _econ.CreateAnchorAsync(request.BlockerPubKey);
-                payload.LedgerAnchorSeq = anchor.Seq;
-                payload.LedgerRoot = anchor.LedgerRoot;
-                payload.BalancesRoot = anchor.BalancesRoot;
-                await _econ.PayoutBlockerPoolAsync(selected!.PublicKey);
+                if (!nodes.Any(n => string.Equals(n.PublicKey, request.BlockerPubKey, StringComparison.OrdinalIgnoreCase)))
+                    return Unauthorized("Not an active Block Creator");
+                if (Math.Abs(now - request.Timestamp) > 120)
+                    return Unauthorized("Slot request timestamp too far from now");
+                if (!_keyService.VerifySignature(request.BlockerPubKey,
+                        SlotRequestMessage(request.BlockerPubKey, request.TipHeight.Value, request.TipId!, request.Timestamp), request.Signature!))
+                    return Unauthorized("Bad slot request signature");
+                tipHeight = request.TipHeight;
+                tipId = request.TipId!.Trim();
             }
-            var toSign = BlockSlotSignString(payload);
-            var signature = _keyService.SignDecision(toSign);
 
-            return new BlockSlotResponse
+            await _wallet.EnsureReadyAsync();
+            var (granted, response) = await _slots.GrantAsync(request.BlockerPubKey, tipHeight, tipId, now,
+                async () => (await _econ.PickBlockerAsync(nodes))?.PublicKey,   // v2 §8: weighted by (bond + 1) × uptime
+                async (height, previousId) =>
+                {
+                    var payload = NewSlotPayload(request.BlockerPubKey, granted: true);
+                    if (previousId != null) { payload.SlotHeight = height!.Value; payload.PreviousId = previousId; }
+                    // v2 §11 phase A: anchor the wallet ledger into this block; §5: pay pending tx fees to this blocker.
+                    var anchor = await _econ.CreateAnchorAsync(request.BlockerPubKey);
+                    payload.LedgerAnchorSeq = anchor.Seq;
+                    payload.LedgerRoot = anchor.LedgerRoot;
+                    payload.BalancesRoot = anchor.BalancesRoot;
+                    await _econ.PayoutBlockerPoolAsync(request.BlockerPubKey);
+                    return (Signed(payload), payload.ExpiresAt);
+                });
+            return granted ? (BlockSlotResponse)response! : Signed(NewSlotPayload(request.BlockerPubKey, granted: false));
+        }
+
+        private static BlockSlotPayload NewSlotPayload(string blocker, bool granted)
+        {
+            var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return new BlockSlotPayload
             {
-                Payload = payload,
-                Signature = signature,
-                CentralPublicKey = _keyService.GetCentralPublicKey()
+                BlockerPubKey = blocker, IssuedAt = issuedAt, ExpiresAt = issuedAt + 120, Nonce = Guid.NewGuid().ToString("N"), Granted = granted
             };
         }
+
+        private BlockSlotResponse Signed(BlockSlotPayload payload) => new()
+        {
+            Payload = payload,
+            Signature = _keyService.SignDecision(BlockSlotSignString(payload)),
+            CentralPublicKey = _keyService.GetCentralPublicKey()
+        };
 
         [HttpGet("list")]
         public async Task<ActionResult<List<BlockCreatorNode>>> ListNodes()

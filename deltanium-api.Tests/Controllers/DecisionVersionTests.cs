@@ -36,5 +36,19 @@ namespace deltanium_api.Tests.Controllers
             var other = SHA256.HashData(Encoding.UTF8.GetBytes(NetworkScope.Scope(BlockCreatorNodeController.VersionAttestation.Message("tx2", "api", v.Version, v.Commit))));
             new PubKey(v.PublicKey).Verify(new uint256(other), Convert.FromBase64String(v.Signature)).Should().BeFalse();
         }
+
+        [Fact]
+        public async Task Every_active_Block_Creator_may_take_a_tx_and_nobody_else()
+        {
+            var storage = new Mock<IStorageService>();
+            storage.Setup(s => s.GetActiveBlockCreatorNodesAsync()).ReturnsAsync(new List<BlockCreatorNode> { new() { PublicKey = "02aa" }, new() { PublicKey = "02bb" } });
+            var c = new BlockCreatorNodeController(new KeyService(), storage.Object, null!, null!);
+            for (var i = 0; i < 20; i++)   // was a coin flip per request
+            {
+                (await c.GetDecision(new BlockCreatorNodeController.DecisionRequest { TxId = $"t{i}", BlockerPubKey = "02aa" })).Value!.Decision.Selected.Should().BeTrue();
+                (await c.GetDecision(new BlockCreatorNodeController.DecisionRequest { TxId = $"t{i}", BlockerPubKey = "02bb" })).Value!.Decision.Selected.Should().BeTrue();
+            }
+            (await c.GetDecision(new BlockCreatorNodeController.DecisionRequest { TxId = "t", BlockerPubKey = "02cc" })).Value!.Decision.Selected.Should().BeFalse();
+        }
     }
 }

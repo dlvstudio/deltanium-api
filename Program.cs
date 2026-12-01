@@ -94,6 +94,7 @@ var connectionString = builder.Configuration.GetConnectionString("Default");
 
 
 builder.Services.AddSingleton<KeyService>();
+builder.Services.AddSingleton<BlockSlotGate>();
 builder.Services.AddScoped<SignatureAuthHelper>();
 builder.Services.AddScoped<NodeRegistrationService>();
 // Requests to TCP-only nodes go over DLTP; everything else over HTTP(S) as before.
