@@ -388,7 +388,8 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
+            // The wallet is the key's: anyone holding a key may see and move its D without registering (social features need it).
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
             if (!ok) return Unauthorized(err);
 
             await _wallet.EnsureReadyAsync();
@@ -404,7 +405,7 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
             if (!ok) return Unauthorized(err);
 
             await _wallet.EnsureReadyAsync();
@@ -420,7 +421,7 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
             if (!ok) return Unauthorized(err);
 
             var req = System.Text.Json.JsonSerializer.Deserialize<TransferRequest>(body,
