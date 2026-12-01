@@ -194,6 +194,11 @@ builder.Services.AddCors(options =>
     });
 });
 
+// Per-client limits on the public API (stricter on e-mail codes and sign-ups); this host's own services are not limited.
+var rateLimited = ClientRateLimits.Enabled(Environment.GetEnvironmentVariable);
+if (rateLimited)
+    builder.Services.AddClientRateLimits(ClientRateLimits.WithOverrides(CentralRateLimits.Rules, Environment.GetEnvironmentVariable));
+
 var app = builder.Build();
 Log.Information("Central API {Version} starting on {Network}", BuildInfo.Summary, NetworkScope.Name);
 Log.Information("API starting up at {Started} with Storage:Provider={Provider}",
@@ -246,6 +251,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors();
+if (rateLimited) app.UseRateLimiter();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthorization();
