@@ -285,7 +285,7 @@ namespace DeltaniumApi.Controllers
             if (!Request.Headers.TryGetValue("X-SuperAdmin-Signature", out var sa) ||
                 !_keys.VerifySignature(_keys.GetSuperAdminPublicKey(), EconomicsService.RedemptionSignPayload(r), sa.FirstOrDefault() ?? ""))
                 return Unauthorized("Invalid or missing X-SuperAdmin-Signature over the redemption SignPayload");
-            var (ok, err, updated) = await _econ.MarkRedemptionPaidAsync(req.Id, req.BankRef);
+            var (ok, err, updated) = await _econ.MarkRedemptionPaidAsync(req.Id, req.BankRef, sa.FirstOrDefault());
             if (!ok) return BadRequest(err);
             return Ok(updated);
         }

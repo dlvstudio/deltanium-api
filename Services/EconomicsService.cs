@@ -1543,7 +1543,8 @@ namespace DeltaniumApi.Services
             .OrderByDescending(r => r.CreatedAt).ToList();
 
         /// <summary>Ops paid the VND out of the reserve: D (minus fee) returns to issuance, fee to protocol ops.</summary>
-        public async Task<(bool Ok, string Error, RedemptionRequest? Request)> MarkRedemptionPaidAsync(string id, string? bankRef)
+        public async Task<(bool Ok, string Error, RedemptionRequest? Request)> MarkRedemptionPaidAsync(string id, string? bankRef,
+            string? superAdminSignature = null)
         {
             var req = await GetRedemptionAsync(id);
             if (req == null) return (false, "Not found", null);
@@ -1554,7 +1555,10 @@ namespace DeltaniumApi.Services
                 new(EconAccounts.RedemptionHold, _wallet.TreasuryKey, req.AmountD - req.FeeD, "redeem:paid", $"Redeemed {req.PayoutVnd} VND"),
             };
             if (req.FeeD > 0) moves.Add(new(EconAccounts.RedemptionHold, EconAccounts.ProtocolOps, req.FeeD, "redeem:fee", "Redemption fee"));
-            var r = await _wallet.ApplyMovesAsync(moves, req.Id);
+            // Super Admin's signature over the redemption travels with the rows: Blockers pay a held redemption out only with it.
+            if (string.IsNullOrWhiteSpace(superAdminSignature)) return (false, "Paying a redemption needs Super Admin's signature", req);
+            var r = await _wallet.ApplyMovesAsync(moves, req.Id, auth: new SignedRequest("SUPERADMIN", "/api/wallet/admin/redemption/paid", "",
+                RedemptionSignPayload(req), superAdminSignature));
             if (!r.Ok) return (false, r.Error, req);
             req.Status = "paid";
             req.BankRef = bankRef ?? req.BankRef;

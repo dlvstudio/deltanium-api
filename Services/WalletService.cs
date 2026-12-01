@@ -650,7 +650,8 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                     RefId = refId is { Length: > 64 } ? refId[..64] : refId,
                     Memo = leg.Memo is { Length: > 512 } ? leg.Memo[..512] : leg.Memo,
                     CreatedAt = now,
-                    Auth = needsOwner?.Invoke(leg.From) == true ? authJson : null
+                    // The owner's request on a user debit; on a system debit the signature that allowed it (Super Admin).
+                    Auth = leg.From != null && authJson != null ? authJson : null
                 });
             }
             return null;

@@ -74,7 +74,7 @@ namespace deltanium_api.Tests.Services
         }
 
         private async Task Fund(string account, decimal amount) =>
-            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null, auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _wallet.ApplyMovesAsync(new[] { new LedgerMove(_wallet.TreasuryKey, account, amount, "test") }, null)).Ok.Should().BeTrue();
 
         // ---------- §2 genesis & §3 top-up ----------
 
@@ -630,7 +630,9 @@ namespace deltanium_api.Tests.Services
             req.PayoutVnd.Should().Be(198_000m);
 
             var issuanceBefore = await _wallet.GetBalanceAsync(_wallet.TreasuryKey);
-            (await _econ.MarkRedemptionPaidAsync(req.Id, null)).Ok.Should().BeTrue();
+            (await _econ.MarkRedemptionPaidAsync(req.Id, null)).Ok.Should().BeFalse(); // needs Super Admin's signature
+            (await _econ.MarkRedemptionPaidAsync(req.Id, null, "sa-signature")).Ok.Should().BeTrue();
+            (await _wallet.GetLedgerAsync(EconAccounts.ProtocolOps, 20)).Where(e => e.Kind == "redeem:fee").Should().OnlyContain(e => e.Auth != null && e.Auth.Contains("SUPERADMIN"));
             (await _wallet.GetBalanceAsync(_wallet.TreasuryKey)).Should().Be(issuanceBefore + 198_000m);
             (await _wallet.GetBalanceAsync(EconAccounts.ProtocolOps)).Should().Be(2_000m);
         }
