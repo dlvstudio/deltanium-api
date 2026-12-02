@@ -20,6 +20,7 @@ namespace DeltaniumApi.Controllers
         private readonly IConfiguration _config;
         private readonly EconomicsService _econ;
         private readonly IWalletService _wallet;
+        private readonly IBlockerTxSubmitter? _blockerTx;
 
         public TransactionController(
             IStorageService storageService,
@@ -27,8 +28,10 @@ namespace DeltaniumApi.Controllers
             SignatureAuthHelper auth,
             IConfiguration config,
             EconomicsService econ,
-            IWalletService wallet)
+            IWalletService wallet,
+            IBlockerTxSubmitter? blockerTx = null)
         {
+            _blockerTx = blockerTx;
             _econ = econ;
             _wallet = wallet;
             _storageService = storageService;
@@ -45,7 +48,7 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
 
             BlockchainTransaction? tx;
@@ -99,9 +102,35 @@ namespace DeltaniumApi.Controllers
             }
             catch (System.Text.Json.JsonException) { }
             var idSigned = !string.IsNullOrEmpty(tx.Id) && body.Contains($"\"{tx.Id}\"", StringComparison.Ordinal);
-            var fee = await _econ.ChargeTxFeeAsync(tx.Type, tx.From, tx.Id, signedFee, SignedRequest.Of(Request, body), idSigned);
+            var social = SocialNetworkTx.IsSocial(tx.Type);
+            if (social)
+            {
+                // Checked before the fee is taken: the Blockers would refuse it anyway.
+                var why = SocialNetworkTx.Check(tx.Type, tx.From, tx.To, body, _keyService.ValidatePublicKey);
+                if (why != null) return BadRequest(new { error = why });
+                if (!idSigned) return BadRequest(new { error = "The signed tx must carry its own id" });
+            }
+            // Moving one's old Central profile or follows onto the chain is free, once.
+            var freeMigration = social && await _econ.IsFreeSocialMigrationAsync(tx.Type, tx.From, tx.To);
+            var fee = freeMigration
+                ? (Ok: true, Status: 200, Error: "", Fee: 0m, Payer: (string?)null)
+                : await _econ.ChargeTxFeeAsync(tx.Type, tx.From, tx.Id, signedFee, SignedRequest.Of(Request, body), idSigned);
             if (!fee.Ok) return StatusCode(fee.Status, new { error = fee.Error, fee = fee.Fee });
             tx.Fee = (long)Math.Ceiling(fee.Fee);
+            if (social && _blockerTx != null)
+            {
+                // On chain through every Blocker, with the user's own signed request (Central keeps no copy).
+                var (sent, detail) = await _blockerTx.SubmitAsync(SocialNetworkTx.BuildSubmitBody(tx.Id, tx.Type, tx.From, tx.To, fee.Fee,
+                    Request.Headers["X-Timestamp"].ToString(), body, Request.Headers["X-Signature"].ToString()));
+                if (sent && freeMigration) await _econ.MarkSocialMigratedAsync(tx.Type, tx.From, tx.To);
+                if (sent && tx.Type == "Unfollow" && !string.IsNullOrWhiteSpace(tx.To))
+                {
+                    // Gone at once from Central's old table too, and no more rekeys to this author's posts.
+                    await _storageService.UnfollowUserAsync(tx.From.Trim(), tx.To.Trim());
+                    await _storageService.RevokeRekeysForFollowerAsync(tx.To.Trim(), tx.From.Trim());
+                }
+                return Ok(new { status = sent ? "submitted" : "not_submitted", tx.Id, tx.Type, fee = fee.Fee, feePaidBy = fee.Payer, network = detail });
+            }
 
             await _storageService.AddTransactionAsync(tx);
             return Ok(new { status = "queued", tx.Id, tx.Type, fee = fee.Fee, feePaidBy = fee.Payer });
@@ -117,7 +146,7 @@ namespace DeltaniumApi.Controllers
         public async Task<ActionResult<List<BlockchainTransaction>>> Pull([FromQuery] int limit = 50, [FromQuery] string? blockerPubKey = null)
         {
             var body = await ReadBodyAsync();
-            var (ok, signer, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, signer, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
 
             var blocker = (await _storageService.GetActiveBlockCreatorNodesAsync())
@@ -151,6 +180,8 @@ namespace DeltaniumApi.Controllers
                 { "userregistration", "UserRegistration" },
                 { "user_registration", "UserRegistration" },
                 { "follow", "Follow" },
+                { "profileupdate", "ProfileUpdate" },
+                { "profile_update", "ProfileUpdate" },
                 { "unfollow", "Unfollow" },
                 { "createpost", "CreatePost" },
                 { "create_post", "CreatePost" },

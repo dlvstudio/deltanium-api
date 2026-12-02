@@ -48,10 +48,10 @@ namespace DeltaniumApi.Controllers
             return body;
         }
 
-        private async Task<(bool Ok, string? Pk, string Body, IActionResult? Fail)> AuthAsync(bool requireRegisteredUser = true)
+        private async Task<(bool Ok, string? Pk, string Body, IActionResult? Fail)> AuthAsync()
         {
             var body = await ReadBodyAsync();
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return (false, null, body, Unauthorized(err));
             await _wallet.EnsureReadyAsync();
             return (true, pk, body, null);
@@ -179,7 +179,7 @@ namespace DeltaniumApi.Controllers
         [HttpPost("redeem")]
         public async Task<IActionResult> Redeem()
         {
-            var a = await AuthAsync(requireRegisteredUser: false);
+            var a = await AuthAsync();
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null || req.Amount <= 0) return BadRequest("amount required");
@@ -191,7 +191,7 @@ namespace DeltaniumApi.Controllers
         [HttpGet("redemptions")]
         public async Task<IActionResult> MyRedemptions()
         {
-            var a = await AuthAsync(requireRegisteredUser: false);
+            var a = await AuthAsync();
             if (!a.Ok) return a.Fail!;
             return Ok(await _econ.ListRedemptionsAsync(publicKey: await _econ.ResolveAccountAsync(a.Pk!)));
         }
@@ -217,7 +217,7 @@ namespace DeltaniumApi.Controllers
         [HttpPost("bond/deposit")]
         public async Task<IActionResult> BondDeposit()
         {
-            var a = await AuthAsync(requireRegisteredUser: false);
+            var a = await AuthAsync();
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null || req.Amount <= 0) return BadRequest("amount required");
@@ -230,7 +230,7 @@ namespace DeltaniumApi.Controllers
         [HttpPost("bond/withdraw")]
         public async Task<IActionResult> BondWithdraw()
         {
-            var a = await AuthAsync(requireRegisteredUser: false);
+            var a = await AuthAsync();
             if (!a.Ok) return a.Fail!;
             var req = System.Text.Json.JsonSerializer.Deserialize<AmountRequest>(a.Body, JsonOpts);
             if (req == null) return BadRequest("amount required");
@@ -380,6 +380,10 @@ namespace DeltaniumApi.Controllers
             return Ok(await _wallet.GetEconomicsAsync());
         }
 
+        /// <summary>The fee a network tx (ProfileUpdate, Follow, …) costs; the app signs it in the tx's "fee".</summary>
+        [HttpGet("tx-fee")]
+        public IActionResult TxFee() => Ok(new { txFee = _econ.TxFee });
+
         [HttpGet("balance")]
         public async Task<IActionResult> Balance()
         {
@@ -389,7 +393,7 @@ namespace DeltaniumApi.Controllers
             Request.Body.Position = 0;
 
             // The wallet is the key's: anyone holding a key may see and move its D without registering (social features need it).
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
 
             await _wallet.EnsureReadyAsync();
@@ -405,7 +409,7 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
 
             await _wallet.EnsureReadyAsync();
@@ -421,7 +425,7 @@ namespace DeltaniumApi.Controllers
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
 
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
 
             var req = System.Text.Json.JsonSerializer.Deserialize<TransferRequest>(body,
@@ -509,7 +513,7 @@ namespace DeltaniumApi.Controllers
         [HttpGet("topups")]
         public async Task<IActionResult> MyTopUps()
         {
-            var a = await AuthAsync(requireRegisteredUser: false);
+            var a = await AuthAsync();
             if (!a.Ok) return a.Fail!;
             await _wallet.EnsureReadyAsync();
             var mine = (await _wallet.ListTopUpOrdersAsync("all", 1000))

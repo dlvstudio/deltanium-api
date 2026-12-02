@@ -157,7 +157,7 @@ namespace DeltaniumApi.Controllers
             Request.Body.Position = 0;
             if (HttpContext.RequestServices.GetService(typeof(SignatureAuthHelper)) is not SignatureAuthHelper auth)
                 return StatusCode(500, "auth unavailable");
-            var (ok, signer, err) = await auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, signer, err) = await auth.ValidateAsync(Request, body);
             if (!ok) return Unauthorized(err);
             var node = await _storageService.GetBlockCreatorNodeByPublicKeyAsync(signer!.Trim());
             if (node == null || !node.IsActive) return NotFound("not an active registered Block Creator");

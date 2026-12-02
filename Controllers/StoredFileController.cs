@@ -360,7 +360,7 @@ namespace DeltaniumApi.Controllers
 
         private async Task<(StoreNode? Node, ActionResult? Error)> CallingNodeAsync(string body)
         {
-            var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: false);
+            var (ok, callerPk, err) = await _auth.ValidateAsync(Request, body);
             if (!ok) return (null, Unauthorized(err));
             var node = (await _storageService.GetNodesAsync()).FirstOrDefault(n => PubKeysMatch(n.PublicKey ?? "", callerPk!));
             return node == null ? (null, StatusCode(403, "Not a registered Store")) : (node, null);

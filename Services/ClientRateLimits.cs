@@ -99,8 +99,6 @@ namespace DeltaniumApi.Services
 
         public static readonly ClientRateLimits.Rule[] Rules =
         {
-            // Each call sends an e-mail: keep it to a trickle.
-            new("email", 10, r => ClientRateLimits.IsWrite(r) && ClientRateLimits.PathStarts(r, "/api/email")),
             new("signups", 20, r => ClientRateLimits.IsWrite(r) && SignUps.Any(p => ClientRateLimits.PathIs(r, p))),
             new("writes", 600, ClientRateLimits.IsWrite),
             new("reads", 3000, _ => true),

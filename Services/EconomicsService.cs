@@ -104,6 +104,38 @@ namespace DeltaniumApi.Services
 
         public static string Epoch(DateTime utc) => utc.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
+        // ---------------- moving profiles and follows from Central to the chain ----------------
+
+        public sealed class SocialMigration { public string Id { get; set; } = ""; public DateTime At { get; set; } = DateTime.UtcNow; }
+        private const string CSocialMigrated = "social_migrated";
+
+        private static string MigrationId(string type, string from, string? to) =>
+            type == "ProfileUpdate" ? $"profile|{from.Trim().ToLowerInvariant()}" : $"follow|{from.Trim().ToLowerInvariant()}|{(to ?? "").Trim().ToLowerInvariant()}";
+
+        /// <summary>
+        /// A user moving what Central used to keep onto the chain pays no fee, once: the first ProfileUpdate of a key
+        /// that was registered at Central, and a Follow that Central's old follows table already has.
+        /// </summary>
+        public async Task<bool> IsFreeSocialMigrationAsync(string type, string from, string? to)
+        {
+            if (type is not ("ProfileUpdate" or "Follow")) return false;
+            if (await _docs.GetAsync<SocialMigration>(CSocialMigrated, MigrationId(type, from, to)) != null) return false;
+            return type == "ProfileUpdate"
+                ? await _storage.IsPublicKeyRegisteredAsync(from.Trim())
+                : !string.IsNullOrWhiteSpace(to) && await _storage.IsFollowingAsync(from.Trim(), to.Trim());
+        }
+
+        public Task MarkSocialMigratedAsync(string type, string from, string? to)
+        {
+            var id = MigrationId(type, from, to);
+            return _docs.PutAsync(CSocialMigrated, id, new SocialMigration { Id = id });
+        }
+
+        private static bool IsPublicKey(string? s)
+        {
+            try { _ = new NBitcoin.PubKey((s ?? "").Trim()); return true; } catch { return false; }
+        }
+
         private static bool SameKey(string? a, string? b)
         {
             if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
@@ -131,9 +163,6 @@ namespace DeltaniumApi.Services
         }
 
         // ---------------- storage quote & escrow (§6, §10) ----------------
-
-        public async Task<bool> IsEmailVerifiedAsync(string owner) =>
-            !string.IsNullOrEmpty((await _docs.GetAsync<EmailVerification>(EmailVerificationService.CVerify, owner))?.VerifiedEmail);
 
         public decimal MonthlyStorageFee(long sizeBytes, int replicas)
         {
@@ -1444,7 +1473,8 @@ namespace DeltaniumApi.Services
         {
             if (amount <= 0) return (false, 400, "Amount must be positive");
             if (SameKey(from, to)) return (false, 400, "Cannot tip yourself");
-            if (!await _storage.IsPublicKeyRegisteredAsync(to)) return (false, 404, "Recipient is not a registered user");
+            // Any key may receive D: there is no registration (a malformed key is refused, its D could never be spent).
+            if (!IsPublicKey(to)) return (false, 400, "Recipient is not a valid public key");
             var rowRef = ledgerRef ?? refId;
             var r = await _wallet.SettleFeeAsync(from.Trim(), amount, FeeTypes.Creator, new[] { (to.Trim(), 1m) },
                 rowRef is { Length: > 64 } ? rowRef[..64] : rowRef, "Tip" + (refId != null ? $" for {refId}" : ""), force: true, auth: auth);
@@ -1763,7 +1793,6 @@ namespace DeltaniumApi.Services
             return new
             {
                 balance = await _wallet.GetBalanceAsync(owner),
-                emailVerified = await IsEmailVerifiedAsync(owner),
                 storage = new
                 {
                     activeContracts = active.Count,

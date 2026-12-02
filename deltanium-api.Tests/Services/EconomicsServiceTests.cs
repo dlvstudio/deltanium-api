@@ -48,6 +48,21 @@ namespace deltanium_api.Tests.Services
             });
         }
 
+        [Fact]
+        public async Task Moving_an_old_profile_or_follow_onto_the_chain_is_free_once()
+        {
+            _storage.Setup(s => s.IsFollowingAsync(Alice, Bob)).ReturnsAsync(true);
+            (await _econ.IsFreeSocialMigrationAsync("ProfileUpdate", Alice, null)).Should().BeTrue();   // registered at Central
+            (await _econ.IsFreeSocialMigrationAsync("ProfileUpdate", "02" + new string('1', 64), null)).Should().BeFalse();
+            await _econ.MarkSocialMigratedAsync("ProfileUpdate", Alice, null);
+            (await _econ.IsFreeSocialMigrationAsync("ProfileUpdate", Alice, null)).Should().BeFalse();  // once
+            (await _econ.IsFreeSocialMigrationAsync("Follow", Alice, Bob)).Should().BeTrue();            // in the old table
+            (await _econ.IsFreeSocialMigrationAsync("Follow", Bob, Alice)).Should().BeFalse();
+            (await _econ.IsFreeSocialMigrationAsync("Unfollow", Alice, Bob)).Should().BeFalse();
+            await _econ.MarkSocialMigratedAsync("Follow", Alice, Bob);
+            (await _econ.IsFreeSocialMigrationAsync("Follow", Alice, Bob)).Should().BeFalse();
+        }
+
         // No blocking on async work in the constructor: with the static wallet JSON gate that deadlocked xUnit's
         // limited worker threads on 2-core CI agents.
         public Task InitializeAsync() => Build(enforceFees: true);
@@ -603,12 +618,13 @@ namespace deltanium_api.Tests.Services
             EconomicsService.TryParseSubscriberTag(tag, out _).Should().Be(expected);
 
         [Fact]
-        public async Task Tip_requires_registered_recipient()
+        public async Task Any_key_may_be_tipped_without_registering_but_not_a_malformed_one()
         {
             await Fund(Bob, 1_000m);
-            (await _econ.TipAsync(Bob, "nobody", 100m, null, auth: TestAuth.Signed)).Status.Should().Be(404);
-            (await _econ.TipAsync(Bob, Alice, 100m, "post-1", auth: TestAuth.Signed)).Ok.Should().BeTrue();
-            (await _wallet.GetBalanceAsync(Alice)).Should().Be(90m);
+            (await _econ.TipAsync(Bob, "nobody", 100m, null, auth: TestAuth.Signed)).Status.Should().Be(400);
+            var fresh = new NBitcoin.Key().PubKey.ToHex();                 // a key that never registered anywhere
+            (await _econ.TipAsync(Bob, fresh, 100m, "post-1", auth: TestAuth.Signed)).Ok.Should().BeTrue();
+            (await _wallet.GetBalanceAsync(fresh)).Should().Be(90m);
         }
 
         // ---------- §4 redemption & reserve ----------

@@ -135,7 +135,7 @@ namespace DeltaniumApi.Controllers
             using (var reader = new System.IO.StreamReader(Request.Body, leaveOpen: true)) raw = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
             if (_auth == null) return StatusCode(500, "auth unavailable");
-            var (ok, signer, err) = await _auth.ValidateAsync(Request, raw, requireRegisteredUser: false);
+            var (ok, signer, err) = await _auth.ValidateAsync(Request, raw);
             if (!ok) return Unauthorized(err);
             var node = (await _storageService.GetNodesAsync()).FirstOrDefault(n => n.IsActive &&
                 string.Equals(SignatureAuthHelper.NormalizePubKey(n.PublicKey.Trim()), SignatureAuthHelper.NormalizePubKey(signer!), System.StringComparison.OrdinalIgnoreCase));

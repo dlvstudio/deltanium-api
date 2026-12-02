@@ -103,6 +103,7 @@ builder.Services.ConfigureHttpClientDefaults(b => b.AddHttpMessageHandler<Deltan
 builder.Services.AddHttpClient("blocker-tx", c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddHttpClient("explorer", c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddScoped<IBlockerTxSubmitter, BlockerTxSubmitter>();
+builder.Services.AddScoped<ChainSocial>();
 builder.Services.AddScoped<LedgerRowsPublisher>();
 builder.Services.AddScoped<IChainExplorerClient, ChainExplorerClient>();
 builder.Services.AddScoped<INodeHealthService, NodeHealthService>();
@@ -137,8 +138,6 @@ else
     builder.Services.AddSingleton<IJobLock, LocalJobLock>();
 }
 builder.Services.AddHttpClient("econ", c => c.Timeout = TimeSpan.FromSeconds(30));
-builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
-builder.Services.AddScoped<EmailVerificationService>();
 builder.Services.AddHostedService<EconomicsWorker>();
 builder.Services.AddHostedService<NodeLivenessWorker>();
 
@@ -195,7 +194,7 @@ builder.Services.AddCors(options =>
     });
 });
 
-// Per-client limits on the public API (stricter on e-mail codes and sign-ups); this host's own services are not limited.
+// Per-client limits on the public API (stricter on sign-ups); this host's own services are not limited.
 var rateLimited = ClientRateLimits.Enabled(Environment.GetEnvironmentVariable);
 if (rateLimited)
     builder.Services.AddClientRateLimits(ClientRateLimits.WithOverrides(CentralRateLimits.Rules, Environment.GetEnvironmentVariable));

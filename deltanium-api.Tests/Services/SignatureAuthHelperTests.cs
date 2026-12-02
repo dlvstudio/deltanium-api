@@ -119,7 +119,7 @@ namespace deltanium_api.Tests.Services
         }
 
         [Fact]
-        public async Task ValidateAsync_UnregisteredUser_ReturnsError()
+        public async Task ValidateAsync_UnregisteredKey_IsAccepted()
         {
             var (key, pk) = CreateKey();
             _storage.Setup(s => s.IsPublicKeyRegisteredAsync(pk)).ReturnsAsync(false);
@@ -136,8 +136,8 @@ namespace deltanium_api.Tests.Services
 
             var (ok, _, err) = await sut.ValidateAsync(ctx.Request, body);
 
-            ok.Should().BeFalse();
-            err.Should().Contain("not registered");
+            // There is no registration: a request is the key's if the key signed it.
+            ok.Should().BeTrue(err);
         }
 
         [Fact]
@@ -154,7 +154,7 @@ namespace deltanium_api.Tests.Services
             var ctx = CreateRequest("POST", "/api/tx/submit", pk, ts, sig, body);
             var sut = CreateSut();
 
-            var (ok, caller, err) = await sut.ValidateAsync(ctx.Request, body, requireRegisteredUser: false);
+            var (ok, caller, err) = await sut.ValidateAsync(ctx.Request, body);
 
             ok.Should().BeTrue(err);
             caller.Should().Be(pk);

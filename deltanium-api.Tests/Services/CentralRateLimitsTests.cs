@@ -8,7 +8,6 @@ namespace DeltaniumApi.Tests.Services;
 public class CentralRateLimitsTests
 {
     [Theory]
-    [InlineData("POST", "/api/email/send-code", "email")]
     [InlineData("POST", "/api/user/register", "signups")]
     [InlineData("POST", "/api/blockcreatornode/register", "signups")]
     [InlineData("POST", "/api/storedfile/register", "writes")]   // uploading files is not signing up

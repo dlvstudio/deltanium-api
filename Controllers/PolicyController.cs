@@ -31,10 +31,16 @@ namespace DeltaniumApi.Controllers
 		private readonly EconomicsService _econ;
 		private readonly IWalletService _wallet;
 		private readonly KeyService _keys;
+		private readonly ChainSocial? _social;
+
+		/// <summary>Follows are on chain (asked of the Blockers), plus Central's old table until users have moved theirs.</summary>
+		private Task<bool> IsFollowingAsync(string follower, string following) =>
+			_social != null ? _social.IsFollowingAsync(follower, following) : _storageService.IsFollowingAsync(follower, following);
 
 		public PolicyController(IStorageService storageService, SignatureAuthHelper auth, IConfiguration config,
-			EconomicsService econ, IWalletService wallet, KeyService keys)
+			EconomicsService econ, IWalletService wallet, KeyService keys, ChainSocial? social = null)
 		{
+			_social = social;
 			_keys = keys;
 			_econ = econ;
 			_wallet = wallet;
@@ -93,7 +99,7 @@ namespace DeltaniumApi.Controllers
 				return BadRequest("Missing required fields: followerPubKey, tag, rk");
 
 			// rk A->A lets the author read their own PRE posts through the same path as followers.
-			var isFollower = SameUser(follower, following) || await _storageService.IsFollowingAsync(follower, following);
+			var isFollower = SameUser(follower, following) || await IsFollowingAsync(follower, following);
 			if (!isFollower)
 				return BadRequest("Follower relationship does not exist");
 
@@ -177,7 +183,7 @@ namespace DeltaniumApi.Controllers
 							continue; // Skip invalid entries
 						
 						// Verify follower relationship
-						var isFollower = SameUser(follower, following) || await _storageService.IsFollowingAsync(follower, following);
+						var isFollower = SameUser(follower, following) || await IsFollowingAsync(follower, following);
 						if (!isFollower)
 							continue; // Skip non-followers (the author's own rk A->A is kept)
 						
@@ -218,6 +224,41 @@ namespace DeltaniumApi.Controllers
 		/// Fetch rekey for follower B to decrypt author A's content
 		/// Returns cached rekey uploaded by author A (no generation here!)
 		/// </summary>
+		/// <summary>
+		/// The author (signed) lists its followers, as the chain has them; Central answers which still lack an active
+		/// rekey for <c>tag</c>. Followers in Central's old follows table (not moved on chain yet) are added.
+		/// </summary>
+		[HttpPost("missing-rekeys")]
+		public async Task<IActionResult> MissingRekeys()
+		{
+			Request.EnableBuffering();
+			string raw;
+			using (var reader = new StreamReader(Request.Body, leaveOpen: true)) raw = await reader.ReadToEndAsync();
+			Request.Body.Position = 0;
+			var (ok, author, err) = await _auth.ValidateAsync(Request, raw);
+			if (!ok) return Unauthorized(err);
+			string? tag; List<string> followers = new();
+			try
+			{
+				using var doc = JsonDocument.Parse(raw);
+				tag = doc.RootElement.TryGetProperty("tag", out var t) ? t.GetString() : null;
+				if (doc.RootElement.TryGetProperty("followers", out var f) && f.ValueKind == JsonValueKind.Array)
+					foreach (var x in f.EnumerateArray()) if (x.GetString() is { } pk && pk.Trim().Length > 0) followers.Add(pk.Trim());
+			}
+			catch (JsonException) { return BadRequest("invalid JSON"); }
+			if (string.IsNullOrWhiteSpace(tag)) return BadRequest("tag is required");
+			if (followers.Count > 5000) return BadRequest("at most 5000 followers");
+			foreach (var legacy in await _storageService.GetFollowersPublicKeysAsync(author!))
+				if (!followers.Contains(legacy, StringComparer.OrdinalIgnoreCase)) followers.Add(legacy);
+			var missing = new List<string>();
+			foreach (var pk in followers.Distinct(StringComparer.OrdinalIgnoreCase))
+			{
+				var rk = await _storageService.GetRekeyAsync(pk, author!, tag!);
+				if (rk == null || !rk.IsActive) missing.Add(pk);
+			}
+			return Ok(new { tag, count = missing.Count, followers = missing });
+		}
+
 		[HttpPost("fetch-rekey")]
 		public async Task<IActionResult> FetchRekey()
 		{
@@ -256,7 +297,7 @@ namespace DeltaniumApi.Controllers
 				else
 				{
 					// Verify B follows A
-					var isFollowing = SameUser(requester, following) || await _storageService.IsFollowingAsync(requester, following);
+					var isFollowing = SameUser(requester, following) || await IsFollowingAsync(requester, following);
 					if (!isFollowing)
 						return Unauthorized("You must be following this user to access their content");
 				}
@@ -310,7 +351,7 @@ namespace DeltaniumApi.Controllers
 			using (var reader = new StreamReader(Request.Body, leaveOpen: true)) raw = await reader.ReadToEndAsync();
 			Request.Body.Position = 0;
 
-			var (ok, signer, err) = await _auth.ValidateAsync(Request, raw, requireRegisteredUser: false);
+			var (ok, signer, err) = await _auth.ValidateAsync(Request, raw);
 			if (!ok) return Unauthorized(err);
 			var store = (await _storageService.GetActiveNodesAsync()).FirstOrDefault(n =>
 				!string.IsNullOrWhiteSpace(n.PublicKey) &&

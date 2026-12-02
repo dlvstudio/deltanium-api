@@ -50,9 +50,6 @@ namespace DeltaniumApi.Controllers
                 if (PubKeysMatch(callerPk!, recipientPubKey))
                     return BadRequest("Cannot create a conversation with yourself");
 
-                if (!await _storageService.IsPublicKeyRegisteredAsync(recipientPubKey))
-                    return BadRequest("Recipient is not registered");
-
                 var conversation = await _storageService.CreateOrGetConversationAsync(callerPk!, recipientPubKey);
                 return Ok(conversation);
             }
@@ -306,7 +303,7 @@ namespace DeltaniumApi.Controllers
 
         private async Task<(bool Ok, string? PublicKey, string Error)> AuthAsync()
         {
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, "", requireRegisteredUser: true);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, "");
             return (ok, pk, err);
         }
 
@@ -316,7 +313,7 @@ namespace DeltaniumApi.Controllers
             using var reader = new StreamReader(Request.Body);
             var body = await reader.ReadToEndAsync();
             Request.Body.Position = 0;
-            var (ok, pk, err) = await _auth.ValidateAsync(Request, body, requireRegisteredUser: true);
+            var (ok, pk, err) = await _auth.ValidateAsync(Request, body);
             return (ok, pk, err, body);
         }
 

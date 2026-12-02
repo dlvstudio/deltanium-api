@@ -60,8 +60,7 @@ namespace DeltaniumApi.Services
 
         public async Task<(bool Ok, string? PublicKey, string Error)> ValidateAsync(
             HttpRequest request,
-            string requestBody,
-            bool requireRegisteredUser = true)
+            string requestBody)
         {
             if (!request.Headers.TryGetValue("X-User-PubKey", out var pkHeader) ||
                 !request.Headers.TryGetValue("X-Timestamp", out var tsHeader) ||
@@ -89,13 +88,6 @@ namespace DeltaniumApi.Services
             var ageMinutes = Math.Abs((DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(tsLong)).TotalMinutes);
             if (ageMinutes > MaxClockSkew.TotalMinutes)
                 return (false, null, "Timestamp expired");
-
-            if (requireRegisteredUser)
-            {
-                var registered = await _storage.IsPublicKeyRegisteredAsync(publicKey);
-                if (!registered)
-                    return (false, null, "Public key not registered");
-            }
 
             var bodyHash = "";
             if (string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase) ||
