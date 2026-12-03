@@ -31,24 +31,33 @@ namespace DeltaniumApi.Models
     /// A user's own signed HTTP request (X-Timestamp, X-Signature over METHOD + PATH + TIMESTAMP + sha256hex(BODY),
     /// network-scoped). It is the user's consent to what the body names; every debit of their D carries it.
     /// </summary>
-    public sealed record SignedRequest(string Method, string Path, string Timestamp, string Body, string Signature)
+    /// <summary>A user's signed request: the ECDSA signature and, once the key has bound an ML-DSA key, its ML-DSA-87
+    /// signature over the same text (<c>X-PQ-Signature</c>, see PqBindings).</summary>
+    public sealed record SignedRequest(string Method, string Path, string Timestamp, string Body, string Signature, string? PqSignature = null)
     {
-        public string ToJson() => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+        public string ToJson()
         {
-            ["method"] = Method, ["path"] = Path, ["timestamp"] = Timestamp, ["body"] = Body, ["signature"] = Signature
-        });
+            var d = new Dictionary<string, string>
+            {
+                ["method"] = Method, ["path"] = Path, ["timestamp"] = Timestamp, ["body"] = Body, ["signature"] = Signature
+            };
+            if (!string.IsNullOrEmpty(PqSignature)) d["pqSignature"] = PqSignature;
+            return System.Text.Json.JsonSerializer.Serialize(d);
+        }
 
         public static SignedRequest? FromJson(string? json)
         {
             if (string.IsNullOrWhiteSpace(json)) return null;
             var d = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
             return d == null ? null : new SignedRequest(d.GetValueOrDefault("method", ""), d.GetValueOrDefault("path", ""),
-                d.GetValueOrDefault("timestamp", ""), d.GetValueOrDefault("body", ""), d.GetValueOrDefault("signature", ""));
+                d.GetValueOrDefault("timestamp", ""), d.GetValueOrDefault("body", ""), d.GetValueOrDefault("signature", ""),
+                d.GetValueOrDefault("pqSignature"));
         }
 
         /// <summary>The request being served, as the user signed it (path with query, raw body).</summary>
         public static SignedRequest Of(Microsoft.AspNetCore.Http.HttpRequest r, string body) =>
-            new(r.Method, $"{r.Path}{r.QueryString}", r.Headers["X-Timestamp"].ToString(), body, r.Headers["X-Signature"].ToString());
+            new(r.Method, $"{r.Path}{r.QueryString}", r.Headers["X-Timestamp"].ToString(), body, r.Headers["X-Signature"].ToString(),
+                r.Headers["X-PQ-Signature"].ToString() is { Length: > 0 } pq ? pq : null);
     }
 
     public class TopUpOrder

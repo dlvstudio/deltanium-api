@@ -200,6 +200,14 @@ if (rateLimited)
     builder.Services.AddClientRateLimits(ClientRateLimits.WithOverrides(CentralRateLimits.Rules, Environment.GetEnvironmentVariable));
 
 var app = builder.Build();
+// Hybrid signatures: which keys bound an ML-DSA key, read from the Blockers' social index (see PqBindings).
+DeltaniumApi.Services.PqBindings.Fetch = async pk =>
+{
+    using var scope = app.Services.CreateScope();
+    var sp = scope.ServiceProvider;
+    return await DeltaniumApi.Services.PqBindings.FromBlockers(sp.GetRequiredService<IStorageService>(),
+        sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ILoggerFactory>().CreateLogger("PqBindings"))(pk);
+};
 Log.Information("Central API {Version} starting on {Network}", BuildInfo.Summary, NetworkScope.Name);
 Log.Information("API starting up at {Started} with Storage:Provider={Provider}",
     DateTime.UtcNow.ToString("HH:mm:ss.fff"), storageProvider);

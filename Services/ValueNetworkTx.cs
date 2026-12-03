@@ -28,7 +28,8 @@ namespace DeltaniumApi.Services
             string pathAndQuery,
             string timestamp,
             string requestBody,
-            string userSignature) => new
+            string userSignature,
+            string? pqSignature = null) => new
         {
             id,
             type,
@@ -44,7 +45,7 @@ namespace DeltaniumApi.Services
                     ["path"] = pathAndQuery,
                     ["timestamp"] = timestamp,
                     ["body"] = requestBody
-                }
+                }.WithPq(pqSignature)
             },
             timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             fee = FeeString,

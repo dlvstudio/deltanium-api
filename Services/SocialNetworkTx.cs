@@ -38,6 +38,33 @@ namespace DeltaniumApi.Services
 
         public static bool IsSocial(string type) => type is "ProfileUpdate" or "Follow" or "Unfollow";
 
+        /// <summary>The ML-DSA key a ProfileUpdate body names (data.profile.dsa), or null.</summary>
+        public static string? DsaOf(string body)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                JsonElement? Obj(JsonElement o, string n) => o.ValueKind == JsonValueKind.Object
+                    ? o.EnumerateObject().Where(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object)
+                        .Select(p => (JsonElement?)p.Value).FirstOrDefault() : null;
+                var p = Obj(doc.RootElement, "data") is { } d ? Obj(d, "profile") : null;
+                if (p == null) return null;
+                foreach (var x in p.Value.EnumerateObject())
+                    if (string.Equals(x.Name, "dsa", StringComparison.OrdinalIgnoreCase) && x.Value.ValueKind == JsonValueKind.String &&
+                        x.Value.GetString() is { } s && s.Trim().Length > 0)
+                        return s.Trim();
+            }
+            catch (JsonException) { }
+            return null;
+        }
+
+        /// <summary>Adds pqSignature to a carried request when there is one (data.auth on chain).</summary>
+        public static System.Collections.Generic.Dictionary<string, object> WithPq(this System.Collections.Generic.Dictionary<string, object> auth, string? pqSignature)
+        {
+            if (!string.IsNullOrEmpty(pqSignature)) auth["pqSignature"] = pqSignature;
+            return auth;
+        }
+
         /// <summary>The same content rules the Blockers apply, checked before the fee is taken.</summary>
         public static string? Check(string type, string from, string? to, string body, Func<string, bool> isPublicKey)
         {
@@ -60,6 +87,8 @@ namespace DeltaniumApi.Services
                     return "birthDate must be yyyy-MM-dd";
                 var kem = S("kem").Trim();
                 if (kem.Length > 0 && CheckKem(kem) is { } kemError) return kemError;
+                var dsa = S("dsa").Trim();
+                if (dsa.Length > 0 && PqSignature.CheckPublicKey(dsa) is { } dsaError) return dsaError;
                 return null;
             }
             if (string.IsNullOrWhiteSpace(to) || !isPublicKey(to.Trim())) return "to must be a public key";
@@ -68,7 +97,7 @@ namespace DeltaniumApi.Services
         }
 
         public static object BuildSubmitBody(string id, string type, string from, string? to, decimal fee, string timestamp,
-            string requestBody, string userSignature) => new
+            string requestBody, string userSignature, string? pqSignature = null) => new
         {
             id,
             type,
@@ -79,7 +108,7 @@ namespace DeltaniumApi.Services
                 ["auth"] = new System.Collections.Generic.Dictionary<string, object>
                 {
                     ["method"] = "POST", ["path"] = SubmitPath, ["timestamp"] = timestamp, ["body"] = requestBody
-                }
+                }.WithPq(pqSignature)
             },
             timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             fee = fee.ToString("F10", CultureInfo.InvariantCulture),

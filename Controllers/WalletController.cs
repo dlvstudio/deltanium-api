@@ -150,7 +150,8 @@ namespace DeltaniumApi.Controllers
                     .Select(e => e.CreatedAt).DefaultIfEmpty(DateTime.UtcNow).Max();
                 var txBody = ValueNetworkTx.BuildSubmitBody(type, refId, from, to, amount, ledgerAt,
                     Request.Method, $"{Request.Path}{Request.QueryString}",
-                    Request.Headers["X-Timestamp"].ToString(), body, Request.Headers["X-Signature"].ToString());
+                    Request.Headers["X-Timestamp"].ToString(), body, Request.Headers["X-Signature"].ToString(),
+                    SignedRequest.Of(Request, body).PqSignature);
                 var (ok, detail) = await _blockerTx.SubmitAsync(txBody);
                 return new { submitted = ok, txId = refId, detail };
             }

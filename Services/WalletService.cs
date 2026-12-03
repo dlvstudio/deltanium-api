@@ -492,6 +492,11 @@ CREATE TABLE IF NOT EXISTS topup_orders (
                                                     (auth == null || string.IsNullOrEmpty(auth.Signature) || string.IsNullOrEmpty(auth.Body)));
             if (unsigned != null)
                 return (false, $"Taking D from {unsigned.From} needs the owner's signed request");
+            // A key that bound an ML-DSA key needs its ML-DSA signature too; the Blockers would refuse the rows otherwise.
+            foreach (var owner in legs.Where(m => NeedsOwnerSignature(m.From)).Select(m => m.From!.StartsWith("bond:", StringComparison.Ordinal)
+                         ? m.From["bond:".Length..] : m.From!).Distinct(StringComparer.OrdinalIgnoreCase))
+                if (await PqBindings.CheckAsync(owner, auth) is { } pqError)
+                    return (false, pqError);
             var authJson = auth?.ToJson();
             if (legs.Any(m => m.Amount <= 0)) return (false, "Amount must be positive");
             // The ledger keeps 10 decimals (1e-10 D is the smallest unit, the chain's LedgerRows carry F10): round here,

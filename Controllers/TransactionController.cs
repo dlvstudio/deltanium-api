@@ -109,6 +109,16 @@ namespace DeltaniumApi.Controllers
                 var why = SocialNetworkTx.Check(tx.Type, tx.From, tx.To, body, _keyService.ValidatePublicKey);
                 if (why != null) return BadRequest(new { error = why });
                 if (!idSigned) return BadRequest(new { error = "The signed tx must carry its own id" });
+                // Hybrid signatures: a bound key's request needs its ML-DSA signature; binding one needs a signature by it.
+                var signed = SignedRequest.Of(Request, body);
+                if (await PqBindings.CheckAsync(tx.From, signed) is { } pqError) return BadRequest(new { error = pqError });
+                if (SocialNetworkTx.DsaOf(body) is { } dsa)
+                {
+                    if (!PqSignature.Verify(dsa, SignatureAuthHelper.BuildSignedMessage("POST", SocialNetworkTx.SubmitPath, signed.Timestamp, body), signed.PqSignature))
+                        return BadRequest(new { error = "Setting dsa needs an ML-DSA signature by that key (X-PQ-Signature)" });
+                    if (await PqBindings.GetAsync(tx.From) is { } bound && bound.Dsa != dsa)
+                        return BadRequest(new { error = "This key already bound another ML-DSA key; it cannot be replaced" });
+                }
             }
             // Moving one's old Central profile or follows onto the chain is free, once.
             var freeMigration = social && await _econ.IsFreeSocialMigrationAsync(tx.Type, tx.From, tx.To);
@@ -120,8 +130,12 @@ namespace DeltaniumApi.Controllers
             if (social && _blockerTx != null)
             {
                 // On chain through every Blocker, with the user's own signed request (Central keeps no copy).
+                var pq = Request.Headers["X-PQ-Signature"].ToString();
                 var (sent, detail) = await _blockerTx.SubmitAsync(SocialNetworkTx.BuildSubmitBody(tx.Id, tx.Type, tx.From, tx.To, fee.Fee,
-                    Request.Headers["X-Timestamp"].ToString(), body, Request.Headers["X-Signature"].ToString()));
+                    Request.Headers["X-Timestamp"].ToString(), body, Request.Headers["X-Signature"].ToString(), pq.Length > 0 ? pq : null));
+                if (sent && SocialNetworkTx.DsaOf(body) is { } bound &&
+                    long.TryParse(Request.Headers["X-Timestamp"].ToString(), out var boundAt))
+                    PqBindings.Remember(tx.From, bound, boundAt);
                 if (sent && freeMigration) await _econ.MarkSocialMigratedAsync(tx.Type, tx.From, tx.To);
                 if (sent && tx.Type == "Unfollow" && !string.IsNullOrWhiteSpace(tx.To))
                 {
