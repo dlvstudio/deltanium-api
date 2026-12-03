@@ -13,6 +13,8 @@ public class SocialNetworkTxTests
     [Theory]
     [InlineData("ProfileUpdate", "{\"id\":\"1\",\"data\":{\"profile\":{\"name\":\"An\",\"birthDate\":\"1990-02-03\"}}}", null, null)]
     [InlineData("ProfileUpdate", "{\"id\":\"1\"}", null, "data.profile")]
+    [InlineData("ProfileUpdate", "{\"data\":{\"profile\":{\"kem\":\"AAAA\"}}}", null, "1568")]
+    [InlineData("ProfileUpdate", "{\"data\":{\"profile\":{\"kem\":\"@@\"}}}", null, "base64")]
     [InlineData("ProfileUpdate", "{\"data\":{\"profile\":{\"birthDate\":\"03/02/1990\"}}}", null, "yyyy-MM-dd")]
     [InlineData("Follow", "{}", B, null)]
     [InlineData("Follow", "{}", "nope", "public key")]

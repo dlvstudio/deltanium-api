@@ -15,6 +15,27 @@ namespace DeltaniumApi.Services
         public const string SubmitPath = "/api/tx/submit";
         public const int MaxName = 64, MaxBio = 500, MaxAvatar = 200;
 
+        /// <summary>ML-KEM encapsulation key sizes (FIPS 203): k × 384 bytes of t̂ plus the 32-byte seed ρ.
+        /// The App publishes ML-KEM-1024 (k = 4); ML-KEM-768 (k = 3) keys published before 2026-12-03 stay valid.</summary>
+        public const int Kem768PublicKeyBytes = 1184, Kem1024PublicKeyBytes = 1568;
+
+        /// <summary>Null when [kem] is a well-formed ML-KEM-1024 (or ML-KEM-768) encapsulation key in base64, else why
+        /// not. Checks the length and the FIPS 203 §7.2 modulus check (every 12-bit coefficient of t̂ is below q = 3329).</summary>
+        public static string? CheckKem(string kem)
+        {
+            byte[] ek;
+            try { ek = Convert.FromBase64String(kem); } catch (FormatException) { return "kem is not base64"; }
+            if (ek.Length != Kem1024PublicKeyBytes && ek.Length != Kem768PublicKeyBytes)
+                return $"kem must be {Kem1024PublicKeyBytes} bytes (ML-KEM-1024) or {Kem768PublicKeyBytes} (ML-KEM-768), not {ek.Length}";
+            for (var i = 0; i < ek.Length - 32; i += 3)
+            {
+                var c0 = ek[i] | ((ek[i + 1] & 0x0F) << 8);
+                var c1 = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
+                if (c0 >= 3329 || c1 >= 3329) return "kem is not a valid ML-KEM key (coefficient not below q)";
+            }
+            return null;
+        }
+
         public static bool IsSocial(string type) => type is "ProfileUpdate" or "Follow" or "Unfollow";
 
         /// <summary>The same content rules the Blockers apply, checked before the fee is taken.</summary>
@@ -37,6 +58,8 @@ namespace DeltaniumApi.Services
                 var dob = S("birthDate").Trim();
                 if (dob.Length > 0 && !DateTime.TryParseExact(dob, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
                     return "birthDate must be yyyy-MM-dd";
+                var kem = S("kem").Trim();
+                if (kem.Length > 0 && CheckKem(kem) is { } kemError) return kemError;
                 return null;
             }
             if (string.IsNullOrWhiteSpace(to) || !isPublicKey(to.Trim())) return "to must be a public key";

@@ -88,7 +88,14 @@ foreach ($s in $Site) {
     Check 'PRE validate-token refuses unsigned + node token' { Expect-Status (Invoke-Http POST "$b/api/policy/validate-token" @{ 'X-Internal-Token' = 'smoke-test' } '{"token":"x"}') 401 }
     Check 'fetch-rekey refuses an unsigned pubkey header' { Expect-Status (Invoke-Http POST "$b/api/policy/fetch-rekey" @{ 'X-User-PubKey' = '02aa' } '{"followingPubKey":"02bb","tag":"followers"}') 401 }
     Check 'cancel-escrow refuses unsigned' { Expect-Status (Invoke-Http POST "$b/api/storedfile/cancel-escrow" @{} '{"fileId":"x"}') 401 }
-    Check 'email send-code refuses unsigned' { Expect-Status (Invoke-Http POST "$b/api/email/send-code" @{} '{"email":"a@example.com"}') 401 }
+    # E-mail verification was removed (2026-12-02): no registration, no e-mail kept at Central.
+    Check 'email endpoints are gone' { Expect-Status (Invoke-Http POST "$b/api/email/send-code" @{} '{"email":"a@example.com"}') 404 }
+    Check 'tx submit refuses unsigned (profiles, follows)' { Expect-Status (Invoke-Http POST "$b/api/tx/submit" @{} '{"id":"x","type":"Follow","from":"02aa","to":"02bb","fee":1}') 401 }
+    Check 'tx fee published' {
+        $r = Invoke-Http GET "$b/api/wallet/tx-fee"
+        Expect-Status $r 200
+        if (-not ($r.Body -match '"txFee"')) { throw "no txFee in $($r.Body)" }
+    }
     Check 'wallet balance refuses unsigned' { Expect-Status (Invoke-Http GET "$b/api/wallet/balance") 401 }
 
     # --- privacy: public endpoints never return email, date of birth or registration signature ---
